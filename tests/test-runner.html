@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>ゴルフ日記 自動テストランナー</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 20px; background: #f6f8f7; color: #18241e; }
+    #test-status { padding: 14px 18px; border-radius: 12px; font-weight: 800; font-size: 18px; margin-bottom: 16px; }
+    .pass-box { background: #dff5e6; color: #14532d; border: 2px solid #2e9e62; }
+    .fail-box { background: #fdecea; color: #8c1d18; border: 2px solid #d94b3a; }
+    ul { list-style: none; padding: 0; }
+    li { padding: 6px 10px; border-bottom: 1px solid #dde4e0; font-size: 14px; }
+    .ok { color: #157347; font-weight: 700; }
+    .ng { color: #b02a37; font-weight: 700; }
+  </style>
+  <script src="../js/model.js"></script>
+  <script src="../js/db.js"></script>
+  <script src="../js/clubs.js"></script>
+  <script src="../js/insights.js"></script>
+  <script src="../js/weather.js"></script>
+  <script src="../js/chart.js"></script>
+  <script src="../js/search.js"></script>
+  <script src="../js/stats.js"></script>
+  <script src="../js/share.js"></script>
+  <script src="../js/xlsx.js"></script>
+  <script src="../js/export.js"></script>
+  <script src="../js/backup.js"></script>
+</head>
+<body>
+  <h1>ゴルフ日記 自動テスト結果</h1>
+  <div id="test-status" data-passed="0" data-failed="0">RUNNING...</div>
+  <ul id="test-list"></ul>
+
+  <script>
+    (function () {
+      const GN = window.GolfNikki;
+      const results = [];
+
+      function test(name, fn) {
+        try {
+          fn();
+          results.push({ name, ok: true });
+        } catch (err) {
+          results.push({ name, ok: false, err: err && err.message ? err.message : String(err) });
+        }
+      }
+
+      function assert(cond, msg) {
+        if (!cond) throw new Error(msg || 'Assertion failed');
+      }
+
+      function assertEq(actual, expected, msg) {
+        if (actual !== expected) {
+          throw new Error((msg || 'Mismatch') + `: expected=${JSON.stringify(expected)}, actual=${JSON.stringify(actual)}`);
+        }
+      }
+
+      // 1. normalizeTime
+      test('normalizeTime: 730 -> 07:30', () => assertEq(GN.model.normalizeTime('730'), '07:30'));
+      test('normalizeTime: 1905 -> 19:05', () => assertEq(GN.model.normalizeTime('1905'), '19:05'));
+      test('normalizeTime: 08:15 preserved', () => assertEq(GN.model.normalizeTime('08:15'), '08:15'));
+      test('normalizeTime: invalid 2599 -> ""', () => assertEq(GN.model.normalizeTime('2599'), ''));
+
+      // 2. normalizeEntry defensive defaults
+      test('normalizeEntry: handles null/undefined safely', () => {
+        const e = GN.model.normalizeEntry(null);
+        assertEq(e.kind, 'practice');
+        assert(Array.isArray(e.round.holes) && e.round.holes.length === 18);
+        assertEq(e.round.obCount, 0);
+      });
+      test('normalizeEntry: coerces round string numbers safely', () => {
+        const e = GN.model.normalizeEntry({
+          kind: 'round',
+          date: '2026-11-28',
+          round: { scoreOut: '51', scoreIn: '48', puttsTotal: '35', obCount: '2' }
+        });
+        assertEq(e.round.scoreTotal, 99);
+        assertEq(e.round.puttsTotal, 35);
+        assertEq(e.round.obCount, 2);
+      });
+
+      // 3. toggleStarItem 3-state cycle
+      test('toggleStarItem: add -> star -> remove', () => {
+        let list = [];
+        list = GN.model.toggleStarItem(list, 'リズム一定');
+        assertEq(list.length, 1);
+        assertEq(list[0].star, false);
+        list = GN.model.toggleStarItem(list, 'リズム一定');
+        assertEq(list[0].star, true);
+        list = GN.model.toggleStarItem(list, 'リズム一定');
+        assertEq(list.length, 0);
+      });
+      test('sortStarFirst places starred items before unstarred', () => {
+        const sorted = GN.model.sortStarFirst([{ name: 'A', star: false }, { name: 'B', star: true }]);
+        assertEq(sorted[0].name, 'B');
+      });
+
+      // 4. recalcFromHoles (案A 18ホール集計)
+      test('recalcFromHoles computes Out/In/Total, Putts, OB, GIR, and 3-putts', () => {
+        const holes = GN.model.createDefaultHoles();
+        for (let i = 0; i < 18; i++) {
+          holes[i].par = 4;
+          holes[i].score = i === 0 ? 4 : (i === 2 ? 6 : (i < 9 ? 5 : 6)); // H1=Par4(2p=>GIR=1), H3=6(3p=>threePutts=1), Out=45, In=54 => Total=99
+          holes[i].putts = i === 2 ? 3 : 2; // 1 three-putt, total 37 putts
+          holes[i].tee = (i === 1 || i === 10) ? 'OB' : '◯';
+        }
+        const rd = GN.model.recalcFromHoles({ useHoleDetail: true, holes, obCount: 0, threePutts: 0 });
+        assertEq(rd.scoreOut, 45);
+        assertEq(rd.scoreIn, 54);
+        assertEq(rd.scoreTotal, 99);
+        assertEq(rd.puttsTotal, 37);
+        assertEq(rd.obCount, 2);
+        assertEq(rd.threePutts, 1);
+        assertEq(rd.girCount, 1);
+      });
+
+      // 5. analyzeWeaknesses & buildPracticePrescription
+      test('analyzeWeaknesses identifies high OB leak and recommends OB theme', () => {
+        const rd = GN.model.normalizeEntry({
+          kind: 'round',
+          date: '2026-11-20',
+          round: { roundType: '18H', scoreTotal: 110, puttsTotal: 35, obCount: 6, approachMiss: 1, threePutts: 2, leaks: ['ティーショット(OB)'] }
+        });
+        const diag = GN.insights.analyzeWeaknesses([rd]);
+        assertEq(diag.hasData, true);
+        assertEq(diag.topLeak.recommendedTheme, 'ティーショットOB撲滅');
+        const rx = GN.insights.buildPracticePrescription([rd]);
+        assertEq(rx.recommendedTheme, 'ティーショットOB撲滅');
+        assert(rx.recommendedDrills.includes('8割スイング芯当て'));
+      });
+      test('analyzeWeaknesses identifies approach leak when OB & putts are controlled', () => {
+        const rd = GN.model.normalizeEntry({
+          kind: 'round',
+          date: '2026-11-21',
+          round: { roundType: '18H', scoreTotal: 103, puttsTotal: 35, obCount: 1, approachMiss: 6, threePutts: 1, leaks: ['100yd以内・アプローチ'] }
+        });
+        const diag = GN.insights.analyzeWeaknesses([rd]);
+        assertEq(diag.topLeak.recommendedTheme, '100yd以内の距離感');
+      });
+
+      // 6. buildRoundBriefing
+      test('buildRoundBriefing computes course stats and wind advice for >= 5m/s', () => {
+        const samples = GN.model.createSampleEntries();
+        const br = GN.insights.buildRoundBriefing(samples, 'みどり丘ゴルフクラブ', 7.5);
+        assert(br.courseStats !== null);
+        assertEq(br.courseStats.count, 2);
+        assertEq(br.courseStats.bestScore, 97);
+        assert(br.windAdvice.includes('強風'));
+        assert(br.topStarCues.length > 0);
+      });
+
+      // 7. checkAchievements
+      test('checkAchievements detects 100-cut, personal best, and OB zero', () => {
+        const r1 = GN.model.normalizeEntry({ id: 'r1', kind: 'round', date: '2026-11-01', round: { roundType: '18H', scoreTotal: 105, puttsTotal: 39, obCount: 3 } });
+        const r2 = GN.model.normalizeEntry({ id: 'r2', kind: 'round', date: '2026-11-15', round: { roundType: '18H', scoreTotal: 96, puttsTotal: 33, obCount: 0, threePutts: 0 } });
+        const badges = GN.insights.checkAchievements(r2, [r1, r2]);
+        assert(badges.some((b) => b.includes('100切り達成')));
+        assert(badges.some((b) => b.includes('自己ベスト更新')));
+        assert(badges.some((b) => b.includes('最少パット更新')));
+        assert(badges.some((b) => b.includes('OBゼロ達成')));
+      });
+
+      // 8. Clubs & Yardage suggestion
+      test('suggestClubForYardage recommends AW 9時-3時 near 58yd', () => {
+        const bag = GN.clubs.createDefaultClubBag();
+        const sugs = GN.clubs.suggestClubForYardage(58, bag);
+        assert(sugs.length > 0);
+        assertEq(sugs[0].label, 'AW 9時-3時（ハーフ）');
+      });
+      test('suggestClubForYardage recommends putter/PW for <= 20yd', () => {
+        const bag = GN.clubs.createDefaultClubBag();
+        const sugs = GN.clubs.suggestClubForYardage(15, bag);
+        assert(sugs[0].label.includes('パター'));
+      });
+      test('applyMeasuredCarries updates both clubs and wedge full carry', () => {
+        const updated = GN.clubs.applyMeasuredCarries(GN.clubs.createDefaultClubBag(), { AW: 92, '7I': 142 });
+        assertEq(updated.wedges.AW.full10_2, 92);
+        assertEq(updated.clubs.find((c) => c.name === '7I').carry, 142);
+      });
+
+      // 9. Backup validation & additive merge
+      test('mergeBackupData rejects ayu-nikki backup cleanly', () => {
+        let threw = false;
+        try {
+          GN.backup.mergeBackupData({ entries: [] }, { app: 'ayu-nikki', entries: [] });
+        } catch (err) {
+          threw = err.message.includes('ayu-nikki');
+        }
+        assert(threw, 'Should reject ayu-nikki');
+      });
+      test('mergeBackupData rejects aji-nikki backup cleanly', () => {
+        let threw = false;
+        try {
+          GN.backup.mergeBackupData({ entries: [] }, { app: 'aji-nikki', entries: [] });
+        } catch (err) {
+          threw = err.message.includes('aji-nikki');
+        }
+        assert(threw, 'Should reject aji-nikki');
+      });
+      test('mergeBackupData performs additive merge without deleting existing records', () => {
+        const existing = GN.model.normalizeEntry({ id: 'keep-1', kind: 'practice', date: '2026-11-10', title: '既存', updatedAt: '2026-11-10T10:00:00Z' });
+        const incomingNew = GN.model.normalizeEntry({ id: 'new-2', kind: 'round', date: '2026-11-12', round: { scoreTotal: 99 }, updatedAt: '2026-11-12T10:00:00Z' });
+        const merged = GN.backup.mergeBackupData({ entries: [existing], favoritePlaces: ['A場'] }, {
+          app: 'golf-nikki',
+          favoritePlaces: ['B場'],
+          entries: [incomingNew]
+        });
+        assertEq(merged.added, 1);
+        assertEq(merged.entries.length, 2);
+        assert(merged.favoritePlaces.includes('A場') && merged.favoritePlaces.includes('B場'));
+      });
+
+      // 10. Excel ZIP generation
+      test('xlsx exporter generates valid PKZIP signature and 4 sheets', () => {
+        const samples = GN.model.createSampleEntries();
+        const sheets = GN.exporter.buildExportSheets(samples, GN.clubs.createDefaultClubBag(), 'all');
+        assertEq(sheets.length, 4);
+        const bytes = GN.xlsx.buildWorkbookBytes(sheets);
+        assert(bytes instanceof Uint8Array && bytes.length > 500);
+        assertEq(bytes[0], 0x50);
+        assertEq(bytes[1], 0x4b);
+        assertEq(bytes[2], 0x03);
+        assertEq(bytes[3], 0x04);
+      });
+
+      // 11. Search, Stats, SVG Chart, Canvas Card
+      test('search.filterEntries filters by starOnly and query', () => {
+        const samples = GN.model.createSampleEntries();
+        const filtered = GN.search.filterEntries(samples, { kind: 'practice', query: '9時-3時', starOnly: true });
+        assertEq(filtered.length, 1);
+        assertEq(filtered[0].id, 'sample-pr-2');
+      });
+      test('stats.computeSummaryStats counts sub100 and balls correctly', () => {
+        const samples = GN.model.createSampleEntries();
+        const stats = GN.stats.computeSummaryStats(samples, 'all');
+        assertEq(stats.roundCount18, 3);
+        assertEq(stats.bestScore18, 97);
+        assertEq(stats.sub100Count, 1);
+        assertEq(stats.totalBalls, 260);
+      });
+      test('chart SVG renders cleanly for both empty and populated rounds', () => {
+        const emptySvg = GN.chart.renderScoreTrendSvg([]);
+        assert(emptySvg.includes('chart-empty'));
+        const samples = GN.model.createSampleEntries();
+        const trendSvg = GN.chart.renderScoreTrendSvg(samples);
+        assert(trendSvg.includes('<svg') && trendSvg.includes('100切りライン'));
+        const leakSvg = GN.chart.renderLeakBalanceSvg(GN.insights.analyzeWeaknesses(samples));
+        assert(leakSvg.includes('<svg') && leakSvg.includes('100切り安全ライン'));
+      });
+      test('share.renderCardCanvas produces 780x1040 PNG-ready canvas', () => {
+        const samples = GN.model.createSampleEntries();
+        const c1 = GN.share.renderCardCanvas(samples[0], samples, 'テスト太郎');
+        assertEq(c1.width, 780);
+        assertEq(c1.height, 1040);
+        const c2 = GN.share.renderSummaryCanvas(GN.stats.computeSummaryStats(samples, 'all'), GN.insights.analyzeWeaknesses(samples), 'テスト太郎', 'all');
+        assertEq(c2.width, 780);
+        assertEq(c2.height, 960);
+      });
+      test('weather mappers convert WMO codes & degrees accurately', () => {
+        assertEq(GN.weather.mapWeatherCode(0), '晴れ');
+        assertEq(GN.weather.mapWeatherCode(61), '小雨');
+        assertEq(GN.weather.mapWindDir(180), '南');
+      });
+
+      // 12. 4-Stage Sequential Step-Up (100 -> 90 -> 80 -> Single)
+      test('evaluateStageProgress stays on Step 1 when 100-cut achieved only once', () => {
+        const samples = GN.model.createSampleEntries(); // 108, 102, 97 (1 sub-100)
+        const info = GN.insights.evaluateStageProgress(samples, 'auto');
+        assertEq(info.activeStage.id, 'sub100');
+        assertEq(info.progress[0].clearCount, 1);
+        assertEq(info.progress[0].graduated, false);
+      });
+
+      test('evaluateStageProgress promotes sequentially sub100 -> sub90 -> sub80 -> single', () => {
+        const r = (id, date, score) => GN.model.normalizeEntry({
+          id, kind: 'round', date, round: { roundType: '18H', scoreTotal: score, puttsTotal: 32, obCount: 0 }
+        });
+        const two99 = [r('a1', '2026-10-01', 98), r('a2', '2026-10-10', 95)];
+        assertEq(GN.insights.evaluateStageProgress(two99, 'auto').activeStage.id, 'sub90');
+
+        const two89 = [...two99, r('b1', '2026-10-20', 88), r('b2', '2026-10-28', 86)];
+        assertEq(GN.insights.evaluateStageProgress(two89, 'auto').activeStage.id, 'sub80');
+
+        const two79 = [...two89, r('c1', '2026-11-05', 79), r('c2', '2026-11-12', 77)];
+        assertEq(GN.insights.evaluateStageProgress(two79, 'auto').activeStage.id, 'single');
+      });
+
+      test('evaluateStageProgress promotes via recent 3-round average', () => {
+        const r = (id, date, score) => GN.model.normalizeEntry({
+          id, kind: 'round', date, round: { roundType: '18H', scoreTotal: score }
+        });
+        // Clear count <= 99 is 1, but 3-round average = (100+101+95)/3 = 98.7 <= 99
+        const list = [r('x1', '2026-11-01', 100), r('x2', '2026-11-05', 101), r('x3', '2026-11-10', 95)];
+        assertEq(GN.insights.evaluateStageProgress(list, 'auto').activeStage.id, 'sub90');
+      });
+
+      test('manual stageMode overrides diagnostics, GIR leak detection, and chart target lines', () => {
+        const r80 = GN.model.normalizeEntry({
+          id: 'g1', kind: 'round', date: '2026-11-20',
+          round: { roundType: '18H', scoreTotal: 85, puttsTotal: 32, obCount: 0, approachMiss: 0, threePutts: 0, girCount: 2, yoseOne: 6, leaks: ['2打目・アイアン'] }
+        });
+        const diag80 = GN.insights.analyzeWeaknesses([r80], 'sub80');
+        assertEq(diag80.stage.id, 'sub80');
+        assertEq(diag80.topLeak.key, 'gir');
+        const svg80 = GN.chart.renderScoreTrendSvg([r80], diag80.stage);
+        assert(svg80.includes('80切りライン (79)'));
+
+        const diagSingle = GN.insights.analyzeWeaknesses([r80], 'single');
+        const leakSvgSingle = GN.chart.renderLeakBalanceSvg(diagSingle);
+        assert(leakSvgSingle.includes('0回厳守'));
+        assert(!leakSvgSingle.includes('NaN') && !leakSvgSingle.includes('Infinity'));
+      });
+
+      test('checkAchievements emits stage promotion badge when crossing graduation threshold', () => {
+        const r1 = GN.model.normalizeEntry({ id: 'p1', kind: 'round', date: '2026-11-01', round: { roundType: '18H', scoreTotal: 98, puttsTotal: 36 } });
+        const r2 = GN.model.normalizeEntry({ id: 'p2', kind: 'round', date: '2026-11-15', round: { roundType: '18H', scoreTotal: 96, puttsTotal: 34 } });
+        const badges = GN.insights.checkAchievements(r2, [r1, r2]);
+        assert(badges.some((b) => b.includes('ステージ昇格') && b.includes('90切り')));
+      });
+
+      test('backup preserves stageMode across build and merge', () => {
+        const exported = GN.backup.buildBackupObject({ entries: [], stageMode: 'sub80' });
+        assertEq(exported.profile.stageMode, 'sub80');
+        const merged = GN.backup.mergeBackupData({ entries: [], stageMode: 'auto' }, exported);
+        assertEq(merged.stageMode, 'sub80');
+      });
+
+      test('buildRoundBriefing and buildPracticePrescription adapt rules and themes to active stage', () => {
+        const samples = GN.model.createSampleEntries();
+        const br90 = GN.insights.buildRoundBriefing(samples, 'みどり丘ゴルフクラブ', 2.0, null, 'sub90');
+        assertEq(br90.stage.id, 'sub90');
+        assert(br90.rules.some((r) => r.includes('ダボ以上')));
+        const rx80 = GN.insights.buildPracticePrescription(samples, 'sub80');
+        assertEq(rx80.stage.id, 'sub80');
+      });
+
+      const passed = results.filter((r) => r.ok).length;
+      const failed = results.filter((r) => !r.ok).length;
+
+      const statusEl = document.getElementById('test-status');
+      statusEl.dataset.passed = String(passed);
+      statusEl.dataset.failed = String(failed);
+      statusEl.className = failed === 0 ? 'pass-box' : 'fail-box';
+      statusEl.textContent = failed === 0
+        ? `ALL PASS (${passed} / ${results.length} tests)`
+        : `FAILED (${failed} failed, ${passed} passed)`;
+
+      const ul = document.getElementById('test-list');
+      ul.innerHTML = results.map((r) =>
+        `<li><span class="${r.ok ? 'ok' : 'ng'}">[${r.ok ? 'PASS' : 'FAIL'}]</span> ${r.name}${r.err ? ' — ' + r.err : ''}</li>`
+      ).join('');
+    })();
+  </script>
+</body>
+</html>
