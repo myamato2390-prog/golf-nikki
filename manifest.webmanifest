@@ -1,0 +1,20 @@
+{
+  "name": "ゴルフ日記",
+  "short_name": "ゴルフ日記",
+  "description": "練習とラウンドを記録して最速100切りを目指すゴルフ日記アプリ",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f3f7f4",
+  "theme_color": "#1b5e3a",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
