@@ -11,10 +11,12 @@
   <meta name="apple-mobile-web-app-title" content="ゴルフ日記" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
-  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   <link rel="stylesheet" href="./styles.css" />
   <script defer src="./js/model.js"></script>
   <script defer src="./js/db.js"></script>
+  <script defer src="./js/swing-prompt.js"></script>
+  <script defer src="./js/swing.js"></script>
   <script defer src="./js/clubs.js"></script>
   <script defer src="./js/insights.js"></script>
   <script defer src="./js/weather.js"></script>
@@ -74,7 +76,12 @@
         <div id="entry-container" class="scroll-pad"></div>
       </section>
 
-      <!-- 3. マイ飛距離表 -->
+      <!-- 3. スイング動画解析 -->
+      <section id="view-swing" class="view" aria-label="スイング動画解析">
+        <div id="swing-container" class="scroll-pad"></div>
+      </section>
+
+      <!-- 4. マイ飛距離表 -->
       <section id="view-clubs" class="view" aria-label="マイ飛距離表">
         <div id="clubs-container" class="scroll-pad"></div>
       </section>
@@ -98,6 +105,10 @@
       <button class="nav-tab" data-tab="entry" type="button">
         <span class="nav-ico">➕</span>
         <span class="nav-txt">記録</span>
+      </button>
+      <button class="nav-tab" data-tab="swing" type="button">
+        <span class="nav-ico">🎥</span>
+        <span class="nav-txt">スイング</span>
       </button>
       <button class="nav-tab" data-tab="clubs" type="button">
         <span class="nav-ico">📏</span>

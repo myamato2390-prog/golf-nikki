@@ -1,13 +1,16 @@
 const CACHE_PREFIX = 'golf-nikki-v';
-const CACHE_NAME = 'golf-nikki-v1.1.0';
+const CACHE_NAME = 'golf-nikki-v1.2.0';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.webmanifest',
   './icons/icon.svg',
+  './icons/apple-touch-icon.png',
   './js/model.js',
   './js/db.js',
+  './js/swing-prompt.js',
+  './js/swing.js',
   './js/clubs.js',
   './js/insights.js',
   './js/weather.js',
