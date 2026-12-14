@@ -326,7 +326,26 @@
       .slice(0, limit || 5);
   }
 
-  function buildPracticePrescription(entries, stageMode) {
+  function getLatestSwingInsight(swings) {
+    if (!Array.isArray(swings) || !swings.length) return null;
+    const sorted = (GN.swing && GN.swing.sortSwingsDesc) ? GN.swing.sortSwingsDesc(swings) : swings.slice();
+    const target = sorted.find((s) => (s.ai && (s.ai.mainFix || s.ai.recommendedDrill || s.ai.nextCue)) || (s.metrics && s.metrics.detected));
+    if (!target) return null;
+    const score = (GN.swing && GN.swing.getEffectiveScore) ? GN.swing.getEffectiveScore(target) : (target.ai ? target.ai.totalScore : null);
+    return {
+      id: target.id,
+      date: target.date,
+      angle: target.angle,
+      club: target.club,
+      score,
+      mainFix: (target.ai && target.ai.mainFix) || (target.metrics && target.metrics.autoComment) || '',
+      recommendedDrill: (target.ai && target.ai.recommendedDrill) || '',
+      nextCue: (target.ai && target.ai.nextCue) || '',
+      progressComment: (target.ai && target.ai.progressComment) || ''
+    };
+  }
+
+  function buildPracticePrescription(entries, stageMode, swings) {
     const diag = analyzeWeaknesses(entries, stageMode);
     const topCues = getTopStarCues(entries, 3);
     const lastPractice = GN.model.sortEntriesDesc(entries).find((e) => e.kind === 'practice');
@@ -339,7 +358,8 @@
       recommendedDrills: diag.topLeak.recommendedDrills,
       summary: diag.topLeak.summary,
       topStarCues: topCues,
-      lastPracticeTitle: lastPractice ? (lastPractice.title || lastPractice.practice.theme) : ''
+      lastPracticeTitle: lastPractice ? (lastPractice.title || lastPractice.practice.theme) : '',
+      latestSwing: getLatestSwingInsight(swings)
     };
   }
 
@@ -360,7 +380,7 @@
     };
   }
 
-  function buildRoundBriefing(entries, placeName, windSpeed, clubRules, stageMode) {
+  function buildRoundBriefing(entries, placeName, windSpeed, clubRules, stageMode, swings) {
     const stageInfo = evaluateStageProgress(entries, stageMode);
     const stage = stageInfo.activeStage;
     const courseStats = getCourseStats(entries, placeName);
@@ -386,7 +406,8 @@
       courseStats,
       windAdvice,
       topStarCues: topCues,
-      rules
+      rules,
+      latestSwing: getLatestSwingInsight(swings)
     };
   }
 
@@ -445,6 +466,7 @@
     getTopStarCues,
     getTopStarDrills,
     buildPracticePrescription,
+    getLatestSwingInsight,
     getCourseStats,
     buildRoundBriefing,
     checkAchievements

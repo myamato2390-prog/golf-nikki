@@ -134,8 +134,132 @@
     return `<svg viewBox="0 0 ${W} ${H}" class="svg-chart" role="img" aria-label="${esc(stageShort)}弱点バランス診断">${rows}</svg>`;
   }
 
+  function renderSwingTrendSvg(swings, angleFilter) {
+    const normalize = GN.swing && GN.swing.normalizeSwing ? GN.swing.normalizeSwing : (x) => x;
+    const effScore = GN.swing && GN.swing.getEffectiveScore ? GN.swing.getEffectiveScore : (s) => (s && s.ai ? s.ai.totalScore : null);
+    const list = (Array.isArray(swings) ? swings : [])
+      .map(normalize)
+      .filter((s) => (!angleFilter || angleFilter === 'all' || s.angle === angleFilter) && effScore(s) !== null)
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+
+    if (!list.length) {
+      return '<div class="chart-empty">スイング解析を保存すると、総合点（100点満点）の上達推移グラフが表示されます。</div>';
+    }
+
+    const recent = list.slice(-12);
+    const W = 360;
+    const H = 175;
+    const padL = 34;
+    const padR = 16;
+    const padT = 20;
+    const padB = 30;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const scores = recent.map(effScore);
+    const minVal = Math.max(0, Math.min(45, Math.min(...scores) - 8));
+    const maxVal = 100;
+    const span = Math.max(20, maxVal - minVal);
+
+    const xOf = (idx) => (recent.length === 1 ? padL + plotW / 2 : padL + (idx / (recent.length - 1)) * plotW);
+    const yOf = (val) => padT + ((maxVal - val) / span) * plotH;
+
+    let grids = '';
+    for (const v of [50, 60, 70, 80, 90, 100]) {
+      if (v < minVal || v > maxVal) continue;
+      const y = yOf(v);
+      grids += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-width="1" />`;
+      grids += `<text x="${padL - 5}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="9.5" fill="var(--text-muted)">${v}</text>`;
+    }
+
+    const y80 = yOf(80);
+    const mainPoints = recent.map((s, i) => `${xOf(i).toFixed(1)},${yOf(effScore(s)).toFixed(1)}`);
+    let dots = '';
+    recent.forEach((s, i) => {
+      const sc = effScore(s);
+      const x = xOf(i);
+      const y = yOf(sc);
+      const isHigh = sc >= 80;
+      const fill = s.angle === 'front' ? '#175b7d' : '#2e9e62';
+      const dateLabel = s.date.slice(5).replace('-', '/');
+      dots += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="${isHigh ? '#f2c14e' : fill}" stroke="#fff" stroke-width="1.5" />`;
+      dots += `<text x="${x.toFixed(1)}" y="${(y - 8).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--text-main)">${sc}</text>`;
+      if (recent.length <= 7 || i === 0 || i === recent.length - 1 || i % 2 === 0) {
+        dots += `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9.5" fill="var(--text-muted)">${esc(dateLabel)}</text>`;
+      }
+    });
+
+    return `
+      <svg viewBox="0 0 ${W} ${H}" class="svg-chart" role="img" aria-label="スイング総合点推移">
+        ${grids}
+        <rect x="${padL}" y="${padT}" width="${plotW}" height="${Math.max(0, y80 - padT).toFixed(1)}" fill="rgba(46, 158, 98, 0.09)" />
+        <line x1="${padL}" y1="${y80.toFixed(1)}" x2="${W - padR}" y2="${y80.toFixed(1)}" stroke="#2e9e62" stroke-width="1.2" stroke-dasharray="4 3" />
+        <text x="${W - padR}" y="${(y80 - 4).toFixed(1)}" text-anchor="end" font-size="9" font-weight="700" fill="#2e9e62">安定ライン (80点)</text>
+        ${recent.length >= 2 ? `<polyline fill="none" stroke="#175b7d" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="${mainPoints.join(' ')}" />` : ''}
+        ${dots}
+      </svg>`;
+  }
+
+  function renderSwingMetricTrendSvg(swings, angle) {
+    const isFront = angle === 'front';
+    const valFn = isFront
+      ? (s) => (s.metrics && s.metrics.detected && s.metrics.headMoveXPct !== null ? s.metrics.headMoveXPct : null)
+      : (s) => (s.metrics && s.metrics.detected && s.metrics.spineRiseDeg !== null ? s.metrics.spineRiseDeg : null);
+    const label = isFront ? '頭の左右ブレ（上半身比%）※低いほど安定' : '前傾の起き上がり角度（°）※0°に近いほど安定';
+    const goodMax = isFront ? 12 : 6;
+    const unit = isFront ? '%' : '°';
+
+    const list = (Array.isArray(swings) ? swings : [])
+      .filter((s) => s && s.angle === angle && valFn(s) !== null)
+      .slice()
+      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))
+      .slice(-10);
+
+    if (!list.length) {
+      return `<div class="chart-empty">${isFront ? '正面' : '後方'}の骨格計測データが増えると「${esc(label.split('※')[0])}」の推移が表示されます。</div>`;
+    }
+
+    const W = 360;
+    const H = 148;
+    const padL = 34;
+    const padR = 16;
+    const padT = 22;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const vals = list.map(valFn);
+    const maxVal = Math.max(goodMax * 2, Math.max(...vals) + 4, 15);
+    const xOf = (idx) => (list.length === 1 ? padL + plotW / 2 : padL + (idx / (list.length - 1)) * plotW);
+    const yOf = (v) => padT + ((maxVal - v) / maxVal) * plotH;
+    const yGood = yOf(goodMax);
+    const pts = list.map((s, i) => `${xOf(i).toFixed(1)},${yOf(valFn(s)).toFixed(1)}`);
+
+    let dots = '';
+    list.forEach((s, i) => {
+      const v = valFn(s);
+      const x = xOf(i);
+      const y = yOf(v);
+      const ok = v <= goodMax;
+      dots += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${ok ? '#2e9e62' : '#e05a47'}" stroke="#fff" stroke-width="1.3" />`;
+      dots += `<text x="${x.toFixed(1)}" y="${(y - 7).toFixed(1)}" text-anchor="middle" font-size="10" font-weight="700" fill="var(--text-main)">${v}${unit}</text>`;
+      dots += `<text x="${x.toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="9" fill="var(--text-muted)">${esc(s.date.slice(5).replace('-', '/'))}</text>`;
+    });
+
+    return `
+      <div style="font-size:11.5px;font-weight:800;color:var(--text-muted);margin-bottom:4px;">${esc(label)}</div>
+      <svg viewBox="0 0 ${W} ${H}" class="svg-chart" role="img" aria-label="${esc(label)}">
+        <rect x="${padL}" y="${yGood.toFixed(1)}" width="${plotW}" height="${Math.max(0, (padT + plotH) - yGood).toFixed(1)}" fill="rgba(46, 158, 98, 0.1)" />
+        <line x1="${padL}" y1="${yGood.toFixed(1)}" x2="${W - padR}" y2="${yGood.toFixed(1)}" stroke="#2e9e62" stroke-width="1.2" stroke-dasharray="4 3" />
+        <text x="${W - padR}" y="${(yGood - 4).toFixed(1)}" text-anchor="end" font-size="9" font-weight="700" fill="#2e9e62">合格圏 ≤${goodMax}${unit}</text>
+        ${list.length >= 2 ? `<polyline fill="none" stroke="#0f766e" stroke-width="2.2" points="${pts.join(' ')}" />` : ''}
+        ${dots}
+      </svg>`;
+  }
+
   GN.chart = {
     renderScoreTrendSvg,
-    renderLeakBalanceSvg
+    renderLeakBalanceSvg,
+    renderSwingTrendSvg,
+    renderSwingMetricTrendSvg
   };
 })(window);

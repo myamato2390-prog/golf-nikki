@@ -4,10 +4,18 @@
 
   const APP_ID = 'golf-nikki';
 
+  function normalizeSwingSafe(s) {
+    return (GN.swing && GN.swing.normalizeSwing) ? GN.swing.normalizeSwing(s) : s;
+  }
+
+  function sortSwingsSafe(list) {
+    return (GN.swing && GN.swing.sortSwingsDesc) ? GN.swing.sortSwingsDesc(list) : list;
+  }
+
   function buildBackupObject(state) {
     return {
       app: APP_ID,
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       profile: {
         playerName: GN.model.safeStr(state.playerName, ''),
@@ -18,7 +26,8 @@
       favoritePlaces: Array.isArray(state.favoritePlaces) ? state.favoritePlaces : [],
       customDrills: Array.isArray(state.customDrills) ? state.customDrills : [],
       customCues: Array.isArray(state.customCues) ? state.customCues : [],
-      entries: (Array.isArray(state.entries) ? state.entries : []).map(GN.model.normalizeEntry)
+      entries: (Array.isArray(state.entries) ? state.entries : []).map(GN.model.normalizeEntry),
+      swings: (Array.isArray(state.swings) ? state.swings : []).map(normalizeSwingSafe)
     };
   }
 
@@ -51,6 +60,27 @@
       }
     }
 
+    const swingMap = new Map(
+      (Array.isArray(currentState.swings) ? currentState.swings : []).map((s) => {
+        const ns = normalizeSwingSafe(s);
+        return [ns.id, ns];
+      })
+    );
+    const incomingSwings = Array.isArray(rawJson.swings) ? rawJson.swings : [];
+    let swingsAdded = 0;
+    let swingsUpdated = 0;
+    for (const rawSw of incomingSwings) {
+      const sw = normalizeSwingSafe(rawSw);
+      const prev = swingMap.get(sw.id);
+      if (!prev) {
+        swingMap.set(sw.id, sw);
+        swingsAdded++;
+      } else if ((sw.updatedAt || '') > (prev.updatedAt || '')) {
+        swingMap.set(sw.id, sw);
+        swingsUpdated++;
+      }
+    }
+
     const mergedPlaces = Array.from(new Set([
       ...(Array.isArray(currentState.favoritePlaces) ? currentState.favoritePlaces : []),
       ...(Array.isArray(rawJson.favoritePlaces) ? rawJson.favoritePlaces : [])
@@ -69,7 +99,10 @@
     return {
       added,
       updated,
+      swingsAdded,
+      swingsUpdated,
       entries: GN.model.sortEntriesDesc(Array.from(currentMap.values())),
+      swings: sortSwingsSafe(Array.from(swingMap.values())),
       favoritePlaces: mergedPlaces,
       customDrills: mergedDrills,
       customCues: mergedCues,

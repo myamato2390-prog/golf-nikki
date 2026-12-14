@@ -2,7 +2,7 @@
   'use strict';
   const GN = (global.GolfNikki = global.GolfNikki || {});
 
-  function buildExportSheets(entries, clubBag, yearFilter, stageMode) {
+  function buildExportSheets(entries, clubBag, yearFilter, stageMode, swings) {
     const list = GN.model.sortEntriesDesc(entries).filter((e) => !yearFilter || yearFilter === 'all' || e.date.startsWith(yearFilter));
     const rounds = list.filter((e) => e.kind === 'round');
     const practices = list.filter((e) => e.kind === 'practice');
@@ -73,16 +73,45 @@
       ...stats.topDrills.map((d) => [d.name, d.stars])
     ];
 
-    return [
+    const sheets = [
       { name: 'ラウンド一覧', rows: roundRows },
       { name: '練習一覧', rows: practiceRows },
       { name: 'マイ飛距離表', rows: clubRows },
       { name: '上達サマリー', rows: summaryRows }
     ];
+
+    if (Array.isArray(swings) && swings.length) {
+      const sortSwings = (GN.swing && GN.swing.sortSwingsDesc) ? GN.swing.sortSwingsDesc : (x) => x;
+      const swingRows = [
+        ['日付', '時刻', 'アングル', 'クラブ', 'AI総合点', '骨格自動スコア', '頭左右ブレ(%)', '前傾起き上がり(°)', '良かった点', '直す1点', 'おすすめドリル', '次の意識', '経過コメント']
+      ];
+      for (const s of sortSwings(swings)) {
+        const ai = s.ai || {};
+        const m = s.metrics || {};
+        swingRows.push([
+          s.date,
+          s.time,
+          s.angle === 'front' ? '正面' : '後方',
+          s.club,
+          ai.totalScore ?? '',
+          m.autoScore ?? '',
+          m.headMoveXPct ?? '',
+          m.spineRiseDeg ?? '',
+          ai.goodPoint || '',
+          ai.mainFix || '',
+          ai.recommendedDrill || '',
+          ai.nextCue || '',
+          ai.progressComment || ''
+        ]);
+      }
+      sheets.push({ name: 'スイング解析', rows: swingRows });
+    }
+
+    return sheets;
   }
 
-  function createExcelFile(entries, clubBag, yearFilter, stageMode) {
-    const sheets = buildExportSheets(entries, clubBag, yearFilter, stageMode);
+  function createExcelFile(entries, clubBag, yearFilter, stageMode, swings) {
+    const sheets = buildExportSheets(entries, clubBag, yearFilter, stageMode, swings);
     const bytes = GN.xlsx.buildWorkbookBytes(sheets);
     const blob = new Blob([bytes], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

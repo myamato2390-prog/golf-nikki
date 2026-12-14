@@ -4,6 +4,7 @@
 
   const state = {
     entries: [],
+    swings: [],
     clubBag: null,
     favoritePlaces: [],
     customDrills: [],
@@ -18,6 +19,20 @@
     searchCriteria: null,
     editingEntry: null,
     entrySubTab: 'pre',
+    swingSubTab: 'analyze',
+    swingAngleFilter: 'all',
+    swingShowSkeleton: true,
+    swingCompareAngle: 'back',
+    swingCompareBeforeId: '',
+    swingCompareAfterId: '',
+    swingDraft: null,
+    swingVideoUrl: '',
+    swingExtraFrames: null,
+    swingVideoDuration: 0,
+    swingRangeStart: 0,
+    swingRangeEnd: 0,
+    swingDeleteConfirmId: null,
+    swingStatusText: '',
     lastSavedTime: '',
     statsYear: 'all',
     yardageQuery: '',
@@ -101,7 +116,7 @@
       const info = getCurrentStageInfo();
       stagePill.textContent = `${info.activeStage.badgeLabel}${info.isManual ? '(手動)' : ''} ▾`;
     }
-    const hasSample = state.entries.some((e) => e.isSample);
+    const hasSample = state.entries.some((e) => e.isSample) || state.swings.some((s) => s.isSample);
     const banner = $('#sample-banner');
     if (banner) banner.classList.toggle('hidden', !hasSample);
   }
@@ -126,7 +141,8 @@
     else if (tabName === 'entry') {
       if (!state.editingEntry) startNewEntry('practice');
       renderEntryForm();
-    } else if (tabName === 'clubs') renderClubs();
+    } else if (tabName === 'swing') renderSwing();
+    else if (tabName === 'clubs') renderClubs();
     else if (tabName === 'stats') renderStats();
     else if (tabName === 'more') renderMore();
   }
@@ -149,12 +165,16 @@
 
   async function persistEditingEntry(silent) {
     if (!state.editingEntry) return;
-    const saved = await GN.db.saveEntry(state.editingEntry);
+    // 重要: 入力フォームの各ハンドラは state.editingEntry の「同じオブジェクト」を書き換え続けるため、
+    // 保存後も editingEntry を差し替えない（差し替えると2回目以降の入力が保存されず、
+    // +/- ボタンやチップを押した瞬間に他の入力欄が消える不具合になる）。
+    const editing = state.editingEntry;
+    const saved = await GN.db.saveEntry(editing);
+    editing.updatedAt = saved.updatedAt;
     const idx = state.entries.findIndex((e) => e.id === saved.id);
     if (idx >= 0) state.entries[idx] = saved;
     else state.entries.unshift(saved);
     state.entries = GN.model.sortEntriesDesc(state.entries);
-    state.editingEntry = saved;
 
     if (saved.place && !state.favoritePlaces.includes(saved.place)) {
       state.favoritePlaces.push(saved.place);
@@ -370,18 +390,28 @@
 
     let boardHtml = '';
     if (isPre && !isRound) {
-      const rx = GN.insights.buildPracticePrescription(state.entries, state.stageMode);
+      const rx = GN.insights.buildPracticePrescription(state.entries, state.stageMode, state.swings);
+      const sw = rx.latestSwing;
       boardHtml = `
         <div class="strategy-board is-practice">
           <div class="strategy-head">🎯 ${esc(rx.stage.shortLabel)}作戦ボード（今日の練習処方箋）</div>
           <div class="strategy-main">${esc(rx.leakTitle)}${rx.strokeGainEst ? `（約${rx.strokeGainEst}打縮む見込み）` : ''}</div>
           <div class="strategy-sub">${esc(rx.summary)}</div>
           <div style="font-size:12px;font-weight:700;margin-bottom:6px;">おすすめドリル：${rx.recommendedDrills.map((d) => esc(d)).join(' ／ ')}</div>
-          ${rx.topStarCues.length ? `<div style="font-size:12px;margin-bottom:8px;">前回の★お守り意識：${rx.topStarCues.map((c) => `★${esc(c.name)}`).join(' / ')}</div>` : ''}
+          ${rx.topStarCues.length ? `<div style="font-size:12px;margin-bottom:6px;">前回の★お守り意識：${rx.topStarCues.map((c) => `★${esc(c.name)}`).join(' / ')}</div>` : ''}
+          ${sw && (sw.mainFix || sw.recommendedDrill) ? `
+            <div style="background:rgba(255,255,255,0.55);border-radius:10px;padding:7px 9px;margin-bottom:8px;font-size:12px;">
+              <div style="font-weight:800;">🎥 最新スイング課題（${esc(sw.date)} ${sw.angle === 'front' ? '正面' : '後方'}・${esc(sw.club)}${sw.score !== null ? ` / ${sw.score}点` : ''}）</div>
+              ${sw.mainFix ? `<div>直す1点：${esc(sw.mainFix)}</div>` : ''}
+              ${sw.recommendedDrill ? `<div>ドリル：${esc(sw.recommendedDrill)}</div>` : ''}
+              ${sw.nextCue ? `<div style="margin-bottom:4px;">意識：<strong>「${esc(sw.nextCue)}」</strong></div>` : ''}
+              <button type="button" id="btn-apply-swing-rx" class="btn btn-soft btn-sm">✨ スイング課題・意識をこの練習へセット</button>
+            </div>` : ''}
           <button type="button" id="btn-apply-rx-theme" class="btn btn-gold btn-sm">✨ おすすめ「${esc(rx.recommendedTheme)}」を今日のテーマにセット</button>
         </div>`;
     } else if (isPre && isRound) {
-      const br = GN.insights.buildRoundBriefing(state.entries, entry.place, entry.windSpeed, state.clubBag && state.clubBag.courseRules, state.stageMode);
+      const br = GN.insights.buildRoundBriefing(state.entries, entry.place, entry.windSpeed, state.clubBag && state.clubBag.courseRules, state.stageMode, state.swings);
+      const sw = br.latestSwing;
       boardHtml = `
         <div class="strategy-board">
           <div class="strategy-head">⛳ ${esc(br.stage.shortLabel)}作戦ボード（ラウンド前ブリーフィング）</div>
@@ -390,6 +420,7 @@
             : `コースを選んで「${esc(br.stage.shortLabel)}作戦」をセットしましょう`}</div>
           <div class="strategy-sub">🌬 ${esc(br.windAdvice)}</div>
           <div style="font-size:12px;font-weight:700;margin-bottom:5px;">★ 練習でハマったお守り意識（最大2つ）：${br.topStarCues.length ? br.topStarCues.map((c) => `★${esc(c.name)}`).join(' ／ ') : '「リズム一定で振る」'}</div>
+          ${sw && sw.nextCue ? `<div style="font-size:12px;font-weight:700;margin-bottom:5px;">🎥 最新スイング意識：<strong>「${esc(sw.nextCue)}」</strong></div>` : ''}
           <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">鉄則：${br.rules.map((r) => esc(r)).join(' ・ ')}</div>
           <button type="button" id="btn-open-bag-cheatsheet" class="btn btn-gold btn-sm">📏 マイ飛距離カンペを見る</button>
         </div>`;
@@ -803,11 +834,45 @@
     const applyRxBtn = $('#btn-apply-rx-theme');
     if (applyRxBtn) {
       applyRxBtn.onclick = () => {
-        const rx = GN.insights.buildPracticePrescription(state.entries, state.stageMode);
+        const rx = GN.insights.buildPracticePrescription(state.entries, state.stageMode, state.swings);
         entry.practice.theme = rx.recommendedTheme;
         renderEntryForm();
         persistEditingEntry(true);
         showToast(`テーマ「${rx.recommendedTheme}」をセットしました`);
+      };
+    }
+
+    const applySwingRxBtn = $('#btn-apply-swing-rx');
+    if (applySwingRxBtn) {
+      applySwingRxBtn.onclick = async () => {
+        const sw = GN.insights.getLatestSwingInsight(state.swings);
+        if (!sw) return;
+        const drillName = (sw.recommendedDrill || '').slice(0, 24);
+        const cueName = (sw.nextCue || '').slice(0, 24);
+        if (drillName) {
+          if (!state.customDrills.includes(drillName)) {
+            state.customDrills.push(drillName);
+            await GN.db.setKv('customDrills', state.customDrills);
+          }
+          if (!entry.practice.drills.some((d) => d.name === drillName)) {
+            entry.practice.drills.push({ name: drillName, star: false });
+          }
+        }
+        if (cueName) {
+          if (!state.customCues.includes(cueName)) {
+            state.customCues.push(cueName);
+            await GN.db.setKv('customCues', state.customCues);
+          }
+          if (!entry.practice.cues.some((c) => c.name === cueName)) {
+            entry.practice.cues.push({ name: cueName, star: true });
+          }
+        }
+        if (sw.mainFix && !entry.memo) {
+          entry.memo = `スイング課題：${sw.mainFix}`;
+        }
+        await persistEditingEntry(true);
+        renderEntryForm();
+        showToast('スイング課題のドリル・意識を練習へセットしました');
       };
     }
 
@@ -1153,6 +1218,771 @@
     });
   }
 
+  // ====== 2.5 スイング動画解析 ＆ 改善経過 ======
+  async function copyTextSafe(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function renderRatingStars(rating) {
+    const r = Math.max(1, Math.min(5, Number(rating) || 3));
+    return '★'.repeat(r) + '☆'.repeat(5 - r);
+  }
+
+  function openShootingGuideModal() {
+    const gFront = GN.swing.SHOOTING_GUIDE.front;
+    const gBack = GN.swing.SHOOTING_GUIDE.back;
+    openModal('📷 スイング撮影のコツ（正面・後方）', `
+      <div class="guide-card">
+        <div style="font-weight:800;font-size:14px;margin-bottom:4px;">① ${esc(gFront.title)}</div>
+        <div class="guide-diagram">
+          🏌️ ←（3〜4m）→ 📱 カメラ（腰の高さ）<br/>
+          正面のおへそ側・全身＋クラブ頂点が入る高さ
+        </div>
+        <div style="font-size:12px;margin-bottom:4px;"><strong>位置：</strong>${esc(gFront.position)}</div>
+        <div style="font-size:12px;margin-bottom:6px;"><strong>距離：</strong>${esc(gFront.distance)}</div>
+        <ul style="margin:0;padding-left:18px;font-size:12px;color:var(--text-muted);line-height:1.6;">
+          ${gFront.tips.map((t) => `<li>${esc(t)}</li>`).join('')}
+        </ul>
+      </div>
+      <div class="guide-card">
+        <div style="font-weight:800;font-size:14px;margin-bottom:4px;">② ${esc(gBack.title)}</div>
+        <div class="guide-diagram">
+          🎯 目標方向 ━━━ ⚾ 🏌️ ━━━ 📱 カメラ（腰〜胸の高さ）<br/>
+          飛球線の延長線上の後ろから・手元とボールのライン上
+        </div>
+        <div style="font-size:12px;margin-bottom:4px;"><strong>位置：</strong>${esc(gBack.position)}</div>
+        <div style="font-size:12px;margin-bottom:6px;"><strong>距離：</strong>${esc(gBack.distance)}</div>
+        <ul style="margin:0;padding-left:18px;font-size:12px;color:var(--text-muted);line-height:1.6;">
+          ${gBack.tips.map((t) => `<li>${esc(t)}</li>`).join('')}
+        </ul>
+      </div>
+      <div style="background:var(--gold-bg);color:var(--gold-text);padding:10px;border-radius:12px;font-size:12px;">
+        <strong>💡 動画の保存について：</strong><br/>
+        元の動画はiPhoneの「写真」アプリにそのまま残ります。ゴルフ日記には4コマ静止画と数値・アドバイスだけ保存するので、アプリの容量を圧迫しません。
+      </div>
+    `);
+  }
+
+  async function openSwingSheetModal(swing, extraFrames, showSkel) {
+    const stage = getCurrentStageInfo().activeStage;
+    const canvas = await GN.swing.renderAnalysisSheetCanvas(swing, extraFrames, stage, showSkel);
+    const filename = `ゴルフ日記_解析シート_${swing.date}_${swing.angle}.png`;
+    await openShareCanvasModal('🖼 Gemini Pro用 分析シート画像', canvas, filename);
+  }
+
+  async function openSwingShareCardModal(swing) {
+    const canvas = await GN.swing.renderSwingShareCanvas(swing, state.playerName);
+    const filename = `ゴルフ日記_スイング_${swing.date}_${swing.angle}.png`;
+    await openShareCanvasModal('📤 スイング結果をLINE共有', canvas, filename);
+  }
+
+  function findPreviousSameAngleSwing(swing) {
+    return GN.swing.sortSwingsDesc(state.swings)
+      .find((s) => s.id !== swing.id && s.angle === swing.angle && (s.date <= swing.date));
+  }
+
+  function openSwingGeminiModal(swing) {
+    const stage = getCurrentStageInfo().activeStage;
+    const prev = findPreviousSameAngleSwing(swing);
+    const promptText = GN.swingPrompt.buildGeminiPrompt(swing, prev, stage);
+
+    openModal('🤖 Gemini Pro 相談・返答取り込み', `
+      <div class="swing-step-box">
+        <div class="swing-step-title">手順1：分析シート画像（または写真アプリの元動画）を用意</div>
+        <button id="mdl-swing-sheet" class="btn btn-soft btn-sm btn-block" type="button">🖼 分析シート画像を作る（${swing.angle === 'front' ? '正面' : '後方'}）</button>
+      </div>
+      <div class="swing-step-box">
+        <div class="swing-step-title">手順2：相談文をコピーしてGeminiアプリへ貼る</div>
+        <button id="mdl-copy-prompt" class="btn btn-gold btn-sm btn-block" type="button">📋 コーチへの相談文をコピー</button>
+        <textarea id="mdl-prompt-preview" class="swing-textarea" readonly style="margin-top:6px;min-height:74px;font-size:12px;">${esc(promptText)}</textarea>
+      </div>
+      <div class="swing-step-box">
+        <div class="swing-step-title">手順3：Geminiの返事を全文コピーして下に貼り付け</div>
+        <textarea id="mdl-gemini-reply" class="swing-textarea" placeholder="ここにGemini Proの返答をまるごと貼り付けてください...">${esc(swing.ai && swing.ai.rawText ? swing.ai.rawText : '')}</textarea>
+        <button id="mdl-import-reply" class="btn btn-primary btn-block" style="margin-top:8px;" type="button">✨ 自動取り込みして保存</button>
+      </div>
+    `, (body) => {
+      body.querySelector('#mdl-swing-sheet').onclick = async () => {
+        await openSwingSheetModal(swing, null, state.swingShowSkeleton);
+      };
+      body.querySelector('#mdl-copy-prompt').onclick = async () => {
+        const ok = await copyTextSafe(promptText);
+        showToast(ok ? '相談文をコピーしました！Geminiアプリに貼ってください' : '下の欄を長押ししてコピーしてください');
+      };
+      body.querySelector('#mdl-import-reply').onclick = async () => {
+        const raw = (body.querySelector('#mdl-gemini-reply').value || '').trim();
+        if (!raw) {
+          showToast('Geminiの返答を貼り付けてください');
+          return;
+        }
+        const parsed = GN.swingPrompt.parseGeminiReply(raw, swing.angle);
+        swing.ai = Object.assign({ hasReply: true }, parsed);
+        swing.updatedAt = new Date().toISOString();
+        const saved = await GN.db.saveSwing(swing);
+        state.swings = await GN.db.getAllSwings();
+        closeModal();
+        state.swingSubTab = 'history';
+        renderSwing();
+        showToast(parsed.structuredFound ? 'Geminiのアドバイスを取り込んで保存しました！' : '文章を保存しました（形式が見つからなかったためメモ保存）');
+      };
+    });
+  }
+
+  async function saveSwingCueToFavorites(cueText) {
+    const clean = (cueText || '').trim();
+    if (!clean) return;
+    if (!state.customCues.includes(clean)) {
+      state.customCues.push(clean);
+      await GN.db.setKv('customCues', state.customCues);
+    }
+    showToast(`練習の意識ボタンに「${clean}」を追加しました`);
+  }
+
+  function renderSwingMetricsChips(metrics, angle) {
+    if (!metrics || !metrics.detected) {
+      return '<div style="font-size:12px;color:var(--text-muted);margin-top:6px;">骨格自動計測：未取得（4コマ画像＋Gemini Proで十分解析できます）</div>';
+    }
+    const chips = [];
+    if (metrics.autoScore !== null) chips.push(`骨格スコア <strong>${metrics.autoScore}点</strong>`);
+    if (metrics.headMoveXPct !== null) chips.push(`頭左右ブレ <strong>${metrics.headMoveXPct}%</strong>`);
+    if (metrics.spineTiltAddressDeg !== null && metrics.spineRiseDeg !== null) {
+      chips.push(`前傾 <strong>${metrics.spineTiltAddressDeg}°</strong> (起き上り <strong>${metrics.spineRiseDeg}°</strong>)`);
+    }
+    if (angle === 'front' && metrics.hipSwayPct !== null) {
+      chips.push(`腰スウェー <strong>${metrics.hipSwayPct}%</strong>`);
+    }
+    if (angle === 'front' && metrics.weightShiftPct !== null) {
+      chips.push(`体重移動 <strong>${metrics.weightShiftPct}%</strong>`);
+    }
+    return `
+      <div class="swing-metric-pills">
+        ${chips.map((c) => `<span class="swing-metric-pill">${c}</span>`).join('')}
+      </div>
+      <div style="font-size:12px;color:var(--text-muted);margin-top:5px;">🦴 ${esc(metrics.autoComment)}</div>`;
+  }
+
+  function renderSwing() {
+    const container = $('#swing-container');
+    if (!container) return;
+
+    const tabsHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+        <div class="subtabs cols-3" style="flex:1;margin-bottom:0;">
+          <button class="subtab-btn ${state.swingSubTab === 'analyze' ? 'active' : ''}" data-swtab="analyze" type="button">➕ 新規解析</button>
+          <button class="subtab-btn ${state.swingSubTab === 'history' ? 'active' : ''}" data-swtab="history" type="button">📈 経過(${state.swings.length})</button>
+          <button class="subtab-btn ${state.swingSubTab === 'compare' ? 'active' : ''}" data-swtab="compare" type="button">🆚 並べて比較</button>
+        </div>
+        <button id="btn-shooting-guide" class="btn btn-soft btn-sm" style="white-space:nowrap;" type="button">📷 撮り方</button>
+      </div>`;
+
+    if (state.swingSubTab === 'analyze') {
+      if (!state.swingDraft) {
+        const stId = getCurrentStageInfo().activeStage.id;
+        state.swingDraft = GN.swing.newSwing('back', '7I', stId);
+      }
+      const draft = state.swingDraft;
+      const hasFrames = Boolean(draft.frames.address.image);
+      const refLm = draft.frames.address.landmarks;
+      const stage = getCurrentStageInfo().activeStage;
+      const prevSame = findPreviousSameAngleSwing(draft);
+
+      container.innerHTML = `
+        ${tabsHtml}
+        <div class="panel">
+          <div class="panel-title">
+            <span>① 撮影アングル・使用クラブ</span>
+            <span style="font-size:11px;color:var(--text-muted);">目標：${esc(stage.shortLabel)}</span>
+          </div>
+          <div class="mode-switch" style="margin-bottom:8px;">
+            <button type="button" class="mode-btn ${draft.angle === 'back' ? 'active round' : ''}" data-draft-angle="back">📐 後方（飛球線後）</button>
+            <button type="button" class="mode-btn ${draft.angle === 'front' ? 'active practice' : ''}" data-draft-angle="front">🧍 正面（お腹側）</button>
+          </div>
+          <div class="grid-2 field-group">
+            <div>
+              <label class="field-label">クラブ</label>
+              <select id="inp-sw-club">
+                ${GN.model.CLUB_NAMES.filter((c) => c !== 'PT').map((c) => `<option value="${esc(c)}" ${draft.club === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="field-label">撮影日</label>
+              <input id="inp-sw-date" type="date" value="${esc(draft.date)}" />
+            </div>
+          </div>
+          <div class="field-group" style="margin-bottom:0;">
+            <label class="field-label">今回意識したこと（任意）</label>
+            <input id="inp-sw-focus" type="text" placeholder="例：頭を残して8割の力感で振る" value="${esc(draft.focusNote)}" />
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">
+            <span>② 写真アプリから動画を選ぶ</span>
+            ${hasFrames ? `<button id="btn-reset-swing-draft" class="btn btn-soft btn-sm" type="button">別動画を選ぶ</button>` : ''}
+          </div>
+          <label class="btn btn-primary btn-block" style="cursor:pointer;">
+            🎥 iPhoneの写真からスイング動画を選ぶ
+            <input id="inp-swing-video" type="file" accept="video/*" class="hidden" />
+          </label>
+          <div style="font-size:11.5px;color:var(--text-muted);margin-top:6px;">
+            ※ 動画はスマホ内だけで処理され、保存時は4コマ静止画＋数値のみ記録するため容量を圧迫しません。
+          </div>
+
+          ${state.swingVideoUrl ? `
+            <div style="margin-top:10px;">
+              <div class="swing-video-wrap">
+                <video id="swing-preview-video" class="swing-video-el" src="${esc(state.swingVideoUrl)}" controls playsinline webkit-playsinline muted preload="metadata"></video>
+              </div>
+              <div class="grid-2 field-group" style="margin-bottom:8px;">
+                <div>
+                  <label class="field-label">構え開始: <span id="lbl-sw-start">${state.swingRangeStart.toFixed(2)}s</span></label>
+                  <input id="inp-sw-start" type="range" min="0" max="${Math.max(1, state.swingVideoDuration).toFixed(2)}" step="0.05" value="${state.swingRangeStart.toFixed(2)}" />
+                </div>
+                <div>
+                  <label class="field-label">振終わり: <span id="lbl-sw-end">${state.swingRangeEnd.toFixed(2)}s</span></label>
+                  <input id="inp-sw-end" type="range" min="0.2" max="${Math.max(1, state.swingVideoDuration).toFixed(2)}" step="0.05" value="${state.swingRangeEnd.toFixed(2)}" />
+                </div>
+              </div>
+              <button id="btn-extract-swing" class="btn btn-gold btn-block" type="button">⚡ 4コマ切り出し ＆ 骨格自動計測</button>
+              <div id="swing-extract-status" style="font-size:12px;font-weight:700;color:var(--text-muted);margin-top:6px;text-align:center;">${esc(state.swingStatusText)}</div>
+            </div>` : ''}
+        </div>
+
+        ${hasFrames ? `
+          <div class="panel">
+            <div class="panel-title">
+              <span>③ 4コマ確認 ＆ 骨格計測</span>
+              <button id="btn-toggle-draft-skel" class="mini-pill-btn" type="button">🦴 補助線: ${state.swingShowSkeleton ? 'ON' : 'OFF'}</button>
+            </div>
+            <div class="swing-frame-grid">
+              ${GN.swing.FRAME_KEYS.map((k) => {
+                const fr = draft.frames[k];
+                return `
+                  <div class="swing-frame-card">
+                    <div class="swing-frame-box">
+                      <img src="${fr.image}" alt="${esc(GN.swing.FRAME_LABELS[k])}" />
+                      ${state.swingShowSkeleton ? GN.swing.renderSkeletonOverlaySvg(fr.landmarks, refLm, draft.angle) : ''}
+                      <span class="swing-frame-badge">${esc(GN.swing.FRAME_LABELS[k])}</span>
+                    </div>
+                    ${state.swingVideoUrl ? `
+                      <div class="swing-nudge-row">
+                        <button type="button" class="swing-nudge-btn" data-nudge-key="${k}" data-nudge="-0.05">-0.05s</button>
+                        <span style="font-size:10.5px;color:var(--text-muted);">${fr.timeSec !== null ? fr.timeSec.toFixed(2) + 's' : ''}</span>
+                        <button type="button" class="swing-nudge-btn" data-nudge-key="${k}" data-nudge="0.05">+0.05s</button>
+                      </div>` : ''}
+                  </div>`;
+              }).join('')}
+            </div>
+            ${renderSwingMetricsChips(draft.metrics, draft.angle)}
+          </div>
+
+          <div class="panel">
+            <div class="panel-title">
+              <span>④ Gemini Proに相談して改善経過を残す</span>
+              <span style="font-size:11px;color:var(--text-muted);">API設定不要</span>
+            </div>
+            <div class="swing-step-box">
+              <div class="swing-step-title">1. 画像を用意（6コマシート または 写真の元動画）</div>
+              <button id="btn-open-sheet-modal" class="btn btn-soft btn-sm btn-block" type="button">🖼 6コマ分析シート画像を作る・保存する</button>
+            </div>
+            <div class="swing-step-box">
+              <div class="swing-step-title">2. 相談文をコピー → Geminiアプリで画像と一緒に送信${prevSame ? `（前回 ${prevSame.date} との比較指示入り）` : ''}</div>
+              <button id="btn-copy-swing-prompt" class="btn btn-gold btn-sm btn-block" type="button">📋 コーチへの相談文をコピー</button>
+            </div>
+            <div class="swing-step-box" style="margin-bottom:10px;">
+              <div class="swing-step-title">3. Gemini Proの返答を「全文コピー」して貼り付け</div>
+              <textarea id="inp-draft-gemini-reply" class="swing-textarea" placeholder="Geminiの返答をここにまるごと貼り付けると、点数・直す1点・ドリルを自動で抜き出します">${esc(draft.ai && draft.ai.rawText ? draft.ai.rawText : '')}</textarea>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <button id="btn-save-swing-with-gemini" class="btn btn-primary btn-block" type="button">✨ Gemini返答を取り込んで保存</button>
+              <button id="btn-save-swing-only" class="btn btn-soft btn-block" type="button">💾 Geminiなしで（4コマ＋骨格計測だけ）保存</button>
+            </div>
+          </div>` : `
+          <div class="panel" style="text-align:center;">
+            <div style="font-size:13px;font-weight:800;margin-bottom:6px;">まずは「見本データ」で動きを試すこともできます</div>
+            <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px;">
+              動画を撮る前に、改善グラフや過去との並べて比較・Gemini取り込みの画面を試せます（あとでワンタップで消せます）。
+            </p>
+            <button id="btn-seed-sample-swings" class="btn btn-soft btn-sm" type="button">👀 見本スイング（2回分）を入れて体験する</button>
+          </div>`}
+      `;
+
+      $('#btn-shooting-guide').onclick = openShootingGuideModal;
+      $all('[data-swtab]').forEach((b) => { b.onclick = () => { state.swingSubTab = b.dataset.swtab; renderSwing(); }; });
+      $all('[data-draft-angle]').forEach((b) => {
+        b.onclick = () => {
+          draft.angle = b.dataset.draftAngle;
+          draft.metrics = GN.swing.computeSkeletonMetrics(draft.frames, draft.angle);
+          renderSwing();
+        };
+      });
+      const clubSel = $('#inp-sw-club');
+      if (clubSel) clubSel.onchange = () => { draft.club = clubSel.value; };
+      const dateInp = $('#inp-sw-date');
+      if (dateInp) dateInp.onchange = () => { draft.date = dateInp.value || GN.model.todayStr(0); };
+      const focusInp = $('#inp-sw-focus');
+      if (focusInp) focusInp.oninput = () => { draft.focusNote = focusInp.value; };
+
+      const resetBtn = $('#btn-reset-swing-draft');
+      if (resetBtn) {
+        resetBtn.onclick = () => {
+          if (state.swingVideoUrl) { try { URL.revokeObjectURL(state.swingVideoUrl); } catch (_) {} }
+          state.swingVideoUrl = '';
+          state.swingExtraFrames = null;
+          state.swingDraft = GN.swing.newSwing(draft.angle, draft.club, stage.id);
+          state.swingStatusText = '';
+          renderSwing();
+        };
+      }
+
+      const vidInp = $('#inp-swing-video');
+      if (vidInp) {
+        vidInp.onchange = () => {
+          const file = vidInp.files && vidInp.files[0];
+          if (!file) return;
+          if (state.swingVideoUrl) { try { URL.revokeObjectURL(state.swingVideoUrl); } catch (_) {} }
+          state.swingVideoUrl = URL.createObjectURL(file);
+          state.swingExtraFrames = null;
+          state.swingStatusText = 'スイング開始〜終わりの範囲を合わせて上のボタンを押してください';
+          renderSwing();
+          const vidEl = $('#swing-preview-video');
+          if (vidEl) {
+            vidEl.onloadedmetadata = () => {
+              const dur = Number.isFinite(vidEl.duration) && vidEl.duration > 0 ? vidEl.duration : 4;
+              state.swingVideoDuration = dur;
+              state.swingRangeStart = 0;
+              state.swingRangeEnd = Math.min(dur, Math.max(0.5, dur));
+              const sInp = $('#inp-sw-start');
+              const eInp = $('#inp-sw-end');
+              if (sInp) { sInp.max = dur.toFixed(2); sInp.value = '0'; }
+              if (eInp) { eInp.max = dur.toFixed(2); eInp.value = state.swingRangeEnd.toFixed(2); }
+              if ($('#lbl-sw-start')) $('#lbl-sw-start').textContent = '0.00s';
+              if ($('#lbl-sw-end')) $('#lbl-sw-end').textContent = `${state.swingRangeEnd.toFixed(2)}s`;
+            };
+          }
+        };
+      }
+
+      const sRange = $('#inp-sw-start');
+      const eRange = $('#inp-sw-end');
+      if (sRange && eRange) {
+        sRange.oninput = () => {
+          state.swingRangeStart = Math.min(Number(sRange.value), Math.max(0, state.swingRangeEnd - 0.3));
+          if ($('#lbl-sw-start')) $('#lbl-sw-start').textContent = `${state.swingRangeStart.toFixed(2)}s`;
+          const vidEl = $('#swing-preview-video');
+          if (vidEl) vidEl.currentTime = state.swingRangeStart;
+        };
+        eRange.oninput = () => {
+          state.swingRangeEnd = Math.max(Number(eRange.value), state.swingRangeStart + 0.3);
+          if ($('#lbl-sw-end')) $('#lbl-sw-end').textContent = `${state.swingRangeEnd.toFixed(2)}s`;
+          const vidEl = $('#swing-preview-video');
+          if (vidEl) vidEl.currentTime = state.swingRangeEnd;
+        };
+      }
+
+      const extractBtn = $('#btn-extract-swing');
+      if (extractBtn) {
+        extractBtn.onclick = async () => {
+          const vidEl = $('#swing-preview-video');
+          if (!vidEl) return;
+          extractBtn.disabled = true;
+          const stEl = $('#swing-extract-status');
+          if (stEl) stEl.textContent = '4コマを切り出し中...';
+          try {
+            const { frames, extraFrames } = await GN.swing.extractSwingFrames(vidEl, state.swingRangeStart, state.swingRangeEnd);
+            state.swingExtraFrames = extraFrames;
+            const res = await GN.swing.analyzeFramesPose(frames, draft.angle, (msg) => {
+              if (stEl) stEl.textContent = msg;
+            });
+            draft.frames = res.frames;
+            draft.metrics = res.metrics;
+            state.swingStatusText = res.ok
+              ? '4コマ切り出し ＆ 骨格計測が完了しました！'
+              : `4コマ切り出し完了（${res.reason || '骨格は手動モード'}）`;
+            renderSwing();
+          } catch (err) {
+            state.swingStatusText = '動画の読み込みに失敗しました。別の動画でお試しください。';
+            extractBtn.disabled = false;
+            if (stEl) stEl.textContent = state.swingStatusText;
+          }
+        };
+      }
+
+      const toggleSkel = $('#btn-toggle-draft-skel');
+      if (toggleSkel) toggleSkel.onclick = () => { state.swingShowSkeleton = !state.swingShowSkeleton; renderSwing(); };
+
+      $all('[data-nudge-key]').forEach((btn) => {
+        btn.onclick = async () => {
+          const vidEl = $('#swing-preview-video');
+          if (!vidEl) return;
+          const k = btn.dataset.nudgeKey;
+          const delta = Number(btn.dataset.nudge);
+          const cur = draft.frames[k].timeSec || 0;
+          const nextT = Math.max(0, Math.min(state.swingVideoDuration || 10, cur + delta));
+          btn.disabled = true;
+          const f = await GN.swing.extractFrameAt(vidEl, nextT, 420, 0.72);
+          draft.frames[k] = { image: f.image, timeSec: f.timeSec, landmarks: draft.frames[k].landmarks };
+          const res = await GN.swing.analyzeFramesPose(draft.frames, draft.angle);
+          draft.frames = res.frames;
+          draft.metrics = res.metrics;
+          renderSwing();
+        };
+      });
+
+      const sheetBtn = $('#btn-open-sheet-modal');
+      if (sheetBtn) sheetBtn.onclick = () => openSwingSheetModal(draft, state.swingExtraFrames, state.swingShowSkeleton);
+
+      const copyPromptBtn = $('#btn-copy-swing-prompt');
+      if (copyPromptBtn) {
+        copyPromptBtn.onclick = async () => {
+          const prompt = GN.swingPrompt.buildGeminiPrompt(draft, prevSame, stage);
+          const ok = await copyTextSafe(prompt);
+          showToast(ok ? '相談文をコピーしました！Geminiアプリで画像と一緒に送信してください' : 'コピーに失敗しました。やり直してください');
+        };
+      }
+
+      const saveWithGeminiBtn = $('#btn-save-swing-with-gemini');
+      if (saveWithGeminiBtn) {
+        saveWithGeminiBtn.onclick = async () => {
+          const raw = ($('#inp-draft-gemini-reply').value || '').trim();
+          if (!raw) {
+            showToast('先にGemini Proの返答を上の枠に貼り付けてください');
+            return;
+          }
+          const parsed = GN.swingPrompt.parseGeminiReply(raw, draft.angle);
+          draft.ai = Object.assign({ hasReply: true }, parsed);
+          await GN.db.saveSwing(draft);
+          state.swings = await GN.db.getAllSwings();
+          state.swingDraft = null;
+          state.swingExtraFrames = null;
+          state.swingSubTab = 'history';
+          updateHeader();
+          renderSwing();
+          showToast(parsed.structuredFound ? 'Geminiの解析を取り込んで保存しました！' : 'スイング記録を保存しました');
+        };
+      }
+
+      const saveOnlyBtn = $('#btn-save-swing-only');
+      if (saveOnlyBtn) {
+        saveOnlyBtn.onclick = async () => {
+          await GN.db.saveSwing(draft);
+          state.swings = await GN.db.getAllSwings();
+          state.swingDraft = null;
+          state.swingExtraFrames = null;
+          state.swingSubTab = 'history';
+          updateHeader();
+          renderSwing();
+          showToast('4コマと骨格データを保存しました（後からGemini返答も追加できます）');
+        };
+      }
+
+      const seedBtn = $('#btn-seed-sample-swings');
+      if (seedBtn) {
+        seedBtn.onclick = async () => {
+          const samples = GN.swing.createSampleSwings();
+          await GN.db.saveManySwings(samples);
+          state.swings = await GN.db.getAllSwings();
+          updateHeader();
+          state.swingSubTab = 'history';
+          renderSwing();
+          showToast('見本スイング2回分を入れました！経過グラフや並べて比較を試せます');
+        };
+      }
+      return;
+    }
+
+    if (state.swingSubTab === 'history') {
+      const filtered = state.swings.filter((s) => state.swingAngleFilter === 'all' || s.angle === state.swingAngleFilter);
+      const metricAngle = state.swingAngleFilter === 'front' ? 'front' : 'back';
+
+      container.innerHTML = `
+        ${tabsHtml}
+        <div class="card-toolbar" style="padding:0 0 8px;">
+          <div class="filter-pills">
+            <button type="button" class="filter-pill ${state.swingAngleFilter === 'all' ? 'active' : ''}" data-swfilter="all">すべて</button>
+            <button type="button" class="filter-pill ${state.swingAngleFilter === 'back' ? 'active' : ''}" data-swfilter="back">📐 後方</button>
+            <button type="button" class="filter-pill ${state.swingAngleFilter === 'front' ? 'active' : ''}" data-swfilter="front">🧍 正面</button>
+          </div>
+          <button id="btn-toggle-hist-skel" class="mini-pill-btn" type="button">🦴 補助線: ${state.swingShowSkeleton ? 'ON' : 'OFF'}</button>
+        </div>
+
+        ${state.swings.length ? `
+          <div class="panel">
+            <div class="panel-title"><span>📈 スイング点数の改善推移</span></div>
+            ${GN.chart.renderSwingTrendSvg(state.swings, state.swingAngleFilter)}
+            <div style="margin-top:10px;">
+              ${GN.chart.renderSwingMetricTrendSvg(state.swings, metricAngle)}
+            </div>
+          </div>` : ''}
+
+        ${filtered.length ? filtered.map((s) => {
+          const effScore = GN.swing.getEffectiveScore(s);
+          const ai = s.ai || {};
+          const refLm = s.frames.address.landmarks;
+          return `
+            <div class="panel">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                <div>
+                  <div style="font-weight:800;font-size:14.5px;">
+                    ${s.angle === 'front' ? '🧍 正面' : '📐 後方'} ・ ${esc(s.club)} ${s.isSample ? '<span class="chip is-star" style="padding:1px 6px;font-size:10px;">見本</span>' : ''}
+                  </div>
+                  <div style="font-size:11.5px;color:var(--text-muted);">${esc(s.date)} ${esc(s.time)}${s.focusNote ? ` ／ 意識：${esc(s.focusNote)}` : ''}</div>
+                </div>
+                <span class="swing-score-pill">${effScore !== null ? `${effScore}点` : '未採点'}</span>
+              </div>
+
+              <div class="swing-frame-grid cols-4" style="margin-bottom:8px;">
+                ${GN.swing.FRAME_KEYS.map((k) => {
+                  const fr = s.frames[k];
+                  return `
+                    <div class="swing-frame-box">
+                      ${fr.image ? `<img src="${fr.image}" alt="${esc(GN.swing.FRAME_LABELS[k])}" />` : ''}
+                      ${state.swingShowSkeleton ? GN.swing.renderSkeletonOverlaySvg(fr.landmarks, refLm, s.angle) : ''}
+                      <span class="swing-frame-badge" style="font-size:9px;padding:1px 4px;">${esc(GN.swing.FRAME_LABELS[k].replace(/^\d+\.\s*/, ''))}</span>
+                    </div>`;
+                }).join('')}
+              </div>
+
+              ${renderSwingMetricsChips(s.metrics, s.angle)}
+
+              ${ai.hasReply ? `
+                <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
+                  ${ai.goodPoint ? `<div style="background:#ecfdf5;color:#14532d;padding:7px 10px;border-radius:10px;font-size:12px;"><strong>👍 良かった点：</strong>${esc(ai.goodPoint)}</div>` : ''}
+                  ${ai.mainFix ? `<div style="background:var(--danger-bg);color:var(--danger);padding:7px 10px;border-radius:10px;font-size:12px;"><strong>🎯 いちばん直す1点：</strong>${esc(ai.mainFix)}</div>` : ''}
+                  ${ai.recommendedDrill ? `<div style="background:var(--gold-bg);color:var(--gold-text);padding:7px 10px;border-radius:10px;font-size:12px;"><strong>🏋️ おすすめドリル：</strong>${esc(ai.recommendedDrill)}</div>` : ''}
+                  ${ai.nextCue ? `<div style="font-size:12px;font-weight:800;">✨ 次の意識：「${esc(ai.nextCue)}」</div>` : ''}
+                  ${ai.progressComment ? `<div style="font-size:12px;color:var(--text-muted);">📈 ${esc(ai.progressComment)}</div>` : ''}
+                </div>
+                <details style="margin-top:8px;">
+                  <summary style="font-size:12px;font-weight:800;cursor:pointer;color:var(--practice-main);">▼ 5項目チェック ＆ コーチ解説全文を見る</summary>
+                  <div style="margin-top:6px;">
+                    ${ai.items.map((it) => `
+                      <div class="swing-check-row">
+                        <div class="swing-check-head">
+                          <span>${esc(it.label)}</span>
+                          <span class="swing-stars">${renderRatingStars(it.rating)}</span>
+                        </div>
+                        ${it.comment ? `<div class="swing-check-comment">${esc(it.comment)}</div>` : ''}
+                      </div>`).join('')}
+                    ${ai.rawText ? `<pre style="white-space:pre-wrap;font-family:inherit;font-size:11.5px;background:var(--bg-subtle);padding:8px;border-radius:10px;margin:8px 0 0;">${esc(ai.rawText)}</pre>` : ''}
+                  </div>
+                </details>` : ''}
+
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">
+                <button type="button" class="btn btn-gold btn-sm" data-sw-gemini="${esc(s.id)}">🤖 ${ai.hasReply ? 'Gemini返答を更新' : 'Gemini Proへ相談'}</button>
+                <button type="button" class="btn btn-soft btn-sm" data-sw-share="${esc(s.id)}">📤 LINE共有</button>
+                ${ai.nextCue ? `<button type="button" class="btn btn-soft btn-sm" data-sw-cue="${esc(ai.nextCue)}">✨ 意識に登録</button>` : ''}
+                ${state.swingDeleteConfirmId === s.id
+                  ? `<button type="button" class="btn btn-danger btn-sm" data-sw-del-ok="${esc(s.id)}">本当に消す</button>`
+                  : `<button type="button" class="btn btn-soft btn-sm" data-sw-del-ask="${esc(s.id)}">🗑 削除</button>`}
+              </div>
+            </div>`;
+        }).join('') : `
+          <div class="panel" style="text-align:center;">
+            <div style="font-weight:800;font-size:14px;margin-bottom:6px;">まだスイング記録がありません</div>
+            <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px;">
+              「➕ 新規解析」から動画を選ぶか、見本スイングを入れてグラフや並べて比較を体験できます。
+            </p>
+            <button id="btn-seed-sample-hist" class="btn btn-gold btn-sm" type="button">👀 見本スイング（2回分）で体験する</button>
+          </div>`}
+      `;
+
+      $('#btn-shooting-guide').onclick = openShootingGuideModal;
+      $all('[data-swtab]').forEach((b) => { b.onclick = () => { state.swingSubTab = b.dataset.swtab; renderSwing(); }; });
+      $all('[data-swfilter]').forEach((b) => { b.onclick = () => { state.swingAngleFilter = b.dataset.swfilter; renderSwing(); }; });
+      $('#btn-toggle-hist-skel').onclick = () => { state.swingShowSkeleton = !state.swingShowSkeleton; renderSwing(); };
+
+      $all('[data-sw-gemini]').forEach((b) => {
+        b.onclick = () => {
+          const sw = state.swings.find((x) => x.id === b.dataset.swGemini);
+          if (sw) openSwingGeminiModal(sw);
+        };
+      });
+      $all('[data-sw-share]').forEach((b) => {
+        b.onclick = () => {
+          const sw = state.swings.find((x) => x.id === b.dataset.swShare);
+          if (sw) openSwingShareCardModal(sw);
+        };
+      });
+      $all('[data-sw-cue]').forEach((b) => {
+        b.onclick = () => saveSwingCueToFavorites(b.dataset.swCue);
+      });
+      $all('[data-sw-del-ask]').forEach((b) => {
+        b.onclick = () => { state.swingDeleteConfirmId = b.dataset.swDelAsk; renderSwing(); };
+      });
+      $all('[data-sw-del-ok]').forEach((b) => {
+        b.onclick = async () => {
+          const id = b.dataset.swDelOk;
+          const target = state.swings.find((x) => x.id === id);
+          await GN.db.deleteSwing(id);
+          state.swings = await GN.db.getAllSwings();
+          state.swingDeleteConfirmId = null;
+          updateHeader();
+          renderSwing();
+          if (target) {
+            showToast('スイング記録を1件削除しました', '元に戻す', async () => {
+              await GN.db.saveSwing(target);
+              state.swings = await GN.db.getAllSwings();
+              updateHeader();
+              renderSwing();
+            });
+          }
+        };
+      });
+      const seedHistBtn = $('#btn-seed-sample-hist');
+      if (seedHistBtn) {
+        seedHistBtn.onclick = async () => {
+          await GN.db.saveManySwings(GN.swing.createSampleSwings());
+          state.swings = await GN.db.getAllSwings();
+          updateHeader();
+          renderSwing();
+          showToast('見本スイング2回分を入れました');
+        };
+      }
+      return;
+    }
+
+    // 🆚 並べて比較タブ
+    const sameAngle = GN.swing.sortSwingsDesc(state.swings.filter((s) => s.angle === state.swingCompareAngle));
+    const afterSw = sameAngle.find((s) => s.id === state.swingCompareAfterId) || sameAngle[0] || null;
+    const beforeSw = sameAngle.find((s) => s.id === state.swingCompareBeforeId && (!afterSw || s.id !== afterSw.id))
+      || sameAngle[sameAngle.length - 1]
+      || null;
+
+    let compareHtml = '';
+    if (sameAngle.length < 2) {
+      compareHtml = `
+        <div class="panel" style="text-align:center;">
+          <div style="font-weight:800;font-size:14px;margin-bottom:6px;">並べて比較するには同じ向きが2件以上必要です</div>
+          <p style="font-size:12.5px;color:var(--text-muted);margin:0 0 12px;">
+            現在「${state.swingCompareAngle === 'front' ? '正面' : '後方'}」は ${sameAngle.length}件です。2本目を記録するか、見本スイングで確認できます。
+          </p>
+          ${!state.swings.length ? `<button id="btn-seed-sample-cmp" class="btn btn-gold btn-sm" type="button">👀 見本スイングで比較を体験する</button>` : ''}
+        </div>`;
+    } else {
+      const sBefore = GN.swing.getEffectiveScore(beforeSw);
+      const sAfter = GN.swing.getEffectiveScore(afterSw);
+      const scoreDiff = (sBefore !== null && sAfter !== null) ? (sAfter - sBefore) : null;
+      const beforeRise = beforeSw.metrics && beforeSw.metrics.spineRiseDeg;
+      const afterRise = afterSw.metrics && afterSw.metrics.spineRiseDeg;
+
+      compareHtml = `
+        <div class="panel">
+          <div class="grid-2 field-group">
+            <div>
+              <label class="field-label">Before（以前）</label>
+              <select id="sel-cmp-before">
+                ${sameAngle.map((s) => `<option value="${esc(s.id)}" ${beforeSw && s.id === beforeSw.id ? 'selected' : ''}>${esc(s.date)} (${esc(s.club)} / ${GN.swing.getEffectiveScore(s) ?? '--'}点)</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="field-label">After（今回）</label>
+              <select id="sel-cmp-after">
+                ${sameAngle.map((s) => `<option value="${esc(s.id)}" ${afterSw && s.id === afterSw.id ? 'selected' : ''}>${esc(s.date)} (${esc(s.club)} / ${GN.swing.getEffectiveScore(s) ?? '--'}点)</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div style="background:var(--gold-bg);color:var(--gold-text);padding:8px 10px;border-radius:11px;font-size:12.5px;font-weight:800;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+            <span>
+              ${scoreDiff !== null ? `総合点：${sBefore}点 → ${sAfter}点（${scoreDiff >= 0 ? `+${scoreDiff}` : scoreDiff}点）` : '4コマフォーム比較'}
+              ${beforeRise !== null && afterRise !== null ? ` ｜ 前傾起き上り：${beforeRise}° → ${afterRise}°` : ''}
+            </span>
+            <button id="btn-toggle-cmp-skel" class="mini-pill-btn" type="button">🦴 補助線: ${state.swingShowSkeleton ? 'ON' : 'OFF'}</button>
+          </div>
+        </div>
+
+        ${GN.swing.FRAME_KEYS.map((k) => {
+          const bf = beforeSw.frames[k];
+          const af = afterSw.frames[k];
+          return `
+            <div class="panel">
+              <div style="font-weight:800;font-size:13px;margin-bottom:4px;">${esc(GN.swing.FRAME_LABELS[k])}</div>
+              <div class="compare-pair-grid">
+                <div>
+                  <div class="compare-col-label">Before (${esc(beforeSw.date)})</div>
+                  <div class="swing-frame-box">
+                    ${bf.image ? `<img src="${bf.image}" alt="Before" />` : ''}
+                    ${state.swingShowSkeleton ? GN.swing.renderSkeletonOverlaySvg(bf.landmarks, beforeSw.frames.address.landmarks, beforeSw.angle) : ''}
+                  </div>
+                </div>
+                <div>
+                  <div class="compare-col-label">After (${esc(afterSw.date)})</div>
+                  <div class="swing-frame-box">
+                    ${af.image ? `<img src="${af.image}" alt="After" />` : ''}
+                    ${state.swingShowSkeleton ? GN.swing.renderSkeletonOverlaySvg(af.landmarks, afterSw.frames.address.landmarks, afterSw.angle) : ''}
+                  </div>
+                </div>
+              </div>
+            </div>`;
+        }).join('')}
+
+        ${(beforeSw.ai.mainFix || afterSw.ai.progressComment) ? `
+          <div class="panel">
+            <div class="panel-title"><span>📈 改善のポイント比較</span></div>
+            ${beforeSw.ai.mainFix ? `<div style="font-size:12px;margin-bottom:5px;"><strong>以前の課題：</strong>${esc(beforeSw.ai.mainFix)}</div>` : ''}
+            ${afterSw.ai.goodPoint ? `<div style="font-size:12px;margin-bottom:5px;"><strong>今回の良かった点：</strong>${esc(afterSw.ai.goodPoint)}</div>` : ''}
+            ${afterSw.ai.progressComment ? `<div style="font-size:12px;color:var(--round-main);font-weight:700;">${esc(afterSw.ai.progressComment)}</div>` : ''}
+          </div>` : ''}
+      `;
+    }
+
+    container.innerHTML = `
+      ${tabsHtml}
+      <div class="mode-switch" style="margin-bottom:10px;">
+        <button type="button" class="mode-btn ${state.swingCompareAngle === 'back' ? 'active round' : ''}" data-cmp-angle="back">📐 後方で比較</button>
+        <button type="button" class="mode-btn ${state.swingCompareAngle === 'front' ? 'active practice' : ''}" data-cmp-angle="front">🧍 正面で比較</button>
+      </div>
+      ${compareHtml}
+    `;
+
+    $('#btn-shooting-guide').onclick = openShootingGuideModal;
+    $all('[data-swtab]').forEach((b) => { b.onclick = () => { state.swingSubTab = b.dataset.swtab; renderSwing(); }; });
+    $all('[data-cmp-angle]').forEach((b) => {
+      b.onclick = () => {
+        state.swingCompareAngle = b.dataset.cmpAngle;
+        state.swingCompareBeforeId = '';
+        state.swingCompareAfterId = '';
+        renderSwing();
+      };
+    });
+    const selB = $('#sel-cmp-before');
+    const selA = $('#sel-cmp-after');
+    if (selB) selB.onchange = () => { state.swingCompareBeforeId = selB.value; renderSwing(); };
+    if (selA) selA.onchange = () => { state.swingCompareAfterId = selA.value; renderSwing(); };
+    const tCmp = $('#btn-toggle-cmp-skel');
+    if (tCmp) tCmp.onclick = () => { state.swingShowSkeleton = !state.swingShowSkeleton; renderSwing(); };
+    const seedCmpBtn = $('#btn-seed-sample-cmp');
+    if (seedCmpBtn) {
+      seedCmpBtn.onclick = async () => {
+        await GN.db.saveManySwings(GN.swing.createSampleSwings());
+        state.swings = await GN.db.getAllSwings();
+        state.swingCompareAngle = 'back';
+        updateHeader();
+        renderSwing();
+        showToast('見本スイング2回分を入れました');
+      };
+    }
+  }
+
   // ====== 3. マイ飛距離表 ======
   function renderClubs() {
     const bag = GN.clubs.normalizeClubBag(state.clubBag);
@@ -1371,7 +2201,7 @@
       renderStats();
     };
     $('#btn-export-xlsx').onclick = () => {
-      const file = GN.exporter.createExcelFile(state.entries, state.clubBag, state.statsYear, state.stageMode);
+      const file = GN.exporter.createExcelFile(state.entries, state.clubBag, state.statsYear, state.stageMode, state.swings);
       triggerDownload(file.blob, file.filename);
       showToast('Excelファイルを書き出しました');
     };
@@ -1476,7 +2306,7 @@
             <div style="min-width:0;padding-right:8px;">
               <div style="font-weight:800;font-size:12.5px;">${e.kind === 'round' ? '⛳' : '🏌️'} ${esc(e.date)} ${esc(e.place || '')}</div>
               <div style="font-size:11.5px;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                ${e.kind === 'round' ? `スコア ${e.round.scoreTotal ?? '--'} / ${esc(e.title)}` : `${e.practice.balls ?? 0}球 / ${esc(e.title || e.practice.theme)}`}
+                ${e.kind === 'round' ? `スコア ${e.round.scoreTotal ?? '--'} / ${esc(e.title)}` : `${e.practice.balls ?? '--'}球 / ${esc(e.title || e.practice.theme)}`}
               </div>
             </div>
             ${state.deleteConfirmId === e.id
@@ -1486,7 +2316,7 @@
       </div>
 
       <div style="text-align:center;font-size:11.5px;color:var(--text-muted);padding:8px 0 16px;">
-        ゴルフ日記 v1.1.0（完全ローカル保存 / 天気取得は Open-Meteo API）
+        ゴルフ日記 v1.2.0（完全ローカル保存 / 天気: Open-Meteo / 骨格計測: MediaPipe）
       </div>
     `;
 
@@ -1568,6 +2398,7 @@
         const parsed = JSON.parse(text);
         const merged = GN.backup.mergeBackupData(state, parsed);
         state.entries = merged.entries;
+        state.swings = merged.swings || state.swings;
         state.favoritePlaces = merged.favoritePlaces;
         state.customDrills = merged.customDrills;
         state.customCues = merged.customCues;
@@ -1575,6 +2406,7 @@
         state.playerName = merged.playerName;
         state.stageMode = merged.stageMode || state.stageMode;
         await GN.db.saveManyEntries(state.entries);
+        await GN.db.saveManySwings(state.swings);
         await GN.db.setKv('favoritePlaces', state.favoritePlaces);
         await GN.db.setKv('customDrills', state.customDrills);
         await GN.db.setKv('customCues', state.customCues);
@@ -1583,18 +2415,21 @@
         await GN.db.setKv('stageMode', state.stageMode);
         updateHeader();
         renderMore();
-        showToast(`復元完了：新規 ${merged.added}件 / 更新 ${merged.updated}件を追加しました`);
+        const swInfo = (merged.swingsAdded || merged.swingsUpdated) ? ` / スイング +${merged.swingsAdded || 0}件` : '';
+        showToast(`復元完了：記録 新規${merged.added}・更新${merged.updated}${swInfo}`);
       } catch (err) {
         showToast(err && err.message ? err.message : 'バックアップを読み込めませんでした');
       }
     };
 
     $('#btn-clear-samples').onclick = async () => {
-      const removed = await GN.db.clearSampleEntries();
+      const removedE = await GN.db.clearSampleEntries();
+      const removedS = await GN.db.clearSampleSwings();
       state.entries = await GN.db.getAllEntries();
+      state.swings = await GN.db.getAllSwings();
       updateHeader();
       renderMore();
-      showToast(`見本データ ${removed}件を削除しました`);
+      showToast(`見本データ ${removedE + removedS}件を削除しました`);
     };
 
     $('#btn-reload-samples').onclick = async () => {
@@ -1802,11 +2637,14 @@
     };
 
     $('#btn-clear-sample-top').onclick = async () => {
-      const removed = await GN.db.clearSampleEntries();
+      const removedE = await GN.db.clearSampleEntries();
+      const removedS = await GN.db.clearSampleSwings();
       state.entries = await GN.db.getAllEntries();
+      state.swings = await GN.db.getAllSwings();
       state.cardIndex = 0;
       renderCards();
-      showToast(`見本データ ${removed}件を消しました`);
+      if (state.activeTab === 'swing') renderSwing();
+      showToast(`見本データ ${removedE + removedS}件を消しました`);
     };
 
     // 横スワイプ（カードめくり）
@@ -1872,6 +2710,7 @@
       await GN.db.setKv('seededSampleOnce', true);
     }
     state.entries = entries;
+    state.swings = await GN.db.getAllSwings();
 
     setupEvents();
     renderCards();

@@ -3,8 +3,9 @@
   const GN = (global.GolfNikki = global.GolfNikki || {});
 
   const DB_NAME = 'golf-nikki';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORE_ENTRIES = 'entries';
+  const STORE_SWINGS = 'swings';
   const STORE_KV = 'kv';
   const LS_PREFIX = 'golf-nikki:';
 
@@ -23,6 +24,9 @@
           const db = ev.target.result;
           if (!db.objectStoreNames.contains(STORE_ENTRIES)) {
             db.createObjectStore(STORE_ENTRIES, { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains(STORE_SWINGS)) {
+            db.createObjectStore(STORE_SWINGS, { keyPath: 'id' });
           }
           if (!db.objectStoreNames.contains(STORE_KV)) {
             db.createObjectStore(STORE_KV, { keyPath: 'key' });
@@ -55,6 +59,107 @@
     try {
       global.localStorage.setItem(`${LS_PREFIX}entries`, JSON.stringify(list));
     } catch (_) {}
+  }
+
+  function normSwing(s) {
+    return (GN.swing && GN.swing.normalizeSwing) ? GN.swing.normalizeSwing(s) : s;
+  }
+
+  function sortSwings(list) {
+    return (GN.swing && GN.swing.sortSwingsDesc) ? GN.swing.sortSwingsDesc(list) : list;
+  }
+
+  function lsReadSwings() {
+    try {
+      const raw = global.localStorage.getItem(`${LS_PREFIX}swings`);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr.map(normSwing) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function lsWriteSwings(list) {
+    try {
+      global.localStorage.setItem(`${LS_PREFIX}swings`, JSON.stringify(list));
+    } catch (_) {}
+  }
+
+  async function getAllSwings() {
+    try {
+      const db = await openDb();
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SWINGS, 'readonly');
+        const req = tx.objectStore(STORE_SWINGS).getAll();
+        req.onsuccess = () => {
+          const items = Array.isArray(req.result) ? req.result.map(normSwing) : [];
+          resolve(sortSwings(items));
+        };
+        req.onerror = () => reject(req.error);
+      });
+    } catch (_) {
+      return sortSwings(lsReadSwings());
+    }
+  }
+
+  async function saveSwing(swing) {
+    const clean = normSwing(Object.assign({}, swing, { updatedAt: new Date().toISOString() }));
+    try {
+      const db = await openDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SWINGS, 'readwrite');
+        tx.objectStore(STORE_SWINGS).put(clean);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {
+      const list = lsReadSwings().filter((x) => x.id !== clean.id);
+      list.push(clean);
+      lsWriteSwings(list);
+    }
+    return clean;
+  }
+
+  async function saveManySwings(swings) {
+    const normalized = (Array.isArray(swings) ? swings : []).map(normSwing);
+    try {
+      const db = await openDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SWINGS, 'readwrite');
+        const store = tx.objectStore(STORE_SWINGS);
+        for (const item of normalized) store.put(item);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {
+      const map = new Map(lsReadSwings().map((x) => [x.id, x]));
+      for (const item of normalized) map.set(item.id, item);
+      lsWriteSwings(Array.from(map.values()));
+    }
+    return normalized;
+  }
+
+  async function deleteSwing(id) {
+    try {
+      const db = await openDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_SWINGS, 'readwrite');
+        tx.objectStore(STORE_SWINGS).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch (_) {
+      lsWriteSwings(lsReadSwings().filter((x) => x.id !== id));
+    }
+  }
+
+  async function clearSampleSwings() {
+    const all = await getAllSwings();
+    const targets = all.filter((s) => s.isSample);
+    for (const t of targets) {
+      await deleteSwing(t.id);
+    }
+    return targets.length;
   }
 
   async function requestPersistence() {
@@ -190,6 +295,11 @@
     saveManyEntries,
     deleteEntry,
     clearSampleEntries,
+    getAllSwings,
+    saveSwing,
+    saveManySwings,
+    deleteSwing,
+    clearSampleSwings,
     getKv,
     setKv
   };
