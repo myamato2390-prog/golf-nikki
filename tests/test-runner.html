@@ -15,6 +15,8 @@
   </style>
   <script src="../js/model.js"></script>
   <script src="../js/db.js"></script>
+  <script src="../js/swing-prompt.js"></script>
+  <script src="../js/swing.js"></script>
   <script src="../js/clubs.js"></script>
   <script src="../js/insights.js"></script>
   <script src="../js/weather.js"></script>
@@ -332,6 +334,139 @@
         assert(br90.rules.some((r) => r.includes('ダボ以上')));
         const rx80 = GN.insights.buildPracticePrescription(samples, 'sub80');
         assertEq(rx80.stage.id, 'sub80');
+      });
+
+      // 13. Swing Video Analysis, Skeleton Metrics & Gemini Pro Prompt/Parser (v1.2.0)
+      test('swingPrompt.buildGeminiPrompt includes stage, club, skeleton metrics, and previous fix', () => {
+        const prev = GN.swing.normalizeSwing({
+          id: 'prev-1', date: '2026-12-01', angle: 'back', club: '7I',
+          ai: { hasReply: true, totalScore: 68, mainFix: '前傾が起き上がる', recommendedDrill: 'お尻壁つけ素振り' }
+        });
+        const cur = GN.swing.normalizeSwing({
+          id: 'cur-2', date: '2026-12-14', angle: 'back', club: '7I', focusNote: 'お尻を残す',
+          metrics: { detected: true, spineTiltAddressDeg: 32, spineTiltImpactDeg: 27, spineRiseDeg: 5, headMoveXPct: 8, headMoveYPct: 6 }
+        });
+        const prompt = GN.swingPrompt.buildGeminiPrompt(cur, prev, GN.model.getStageById('sub100'));
+        assert(prompt.includes('Step 1：100切り'));
+        assert(prompt.includes('起き上がり差 5°'));
+        assert(prompt.includes('前傾が起き上がる'));
+        assert(prompt.includes('---GOLF_NIKKI---'));
+      });
+
+      test('swingPrompt.parseGeminiReply parses structured block with markdown, full-width digits, and extra prose', () => {
+        const reply = [
+          '良いスイングになってきています！',
+          '---GOLF_NIKKI---',
+          '総合点： **８２点**',
+          '- **項目1**: ★★★★☆ | 前傾がしっかり保てています',
+          '- **項目2**: 4/5 | 軌道が安定',
+          '項目3: 4 | トップがコンパクト',
+          '項目4: 3 | もう少し内側から下ろせると◎',
+          '項目5: 5 | バランス抜群です',
+          '良かった点: アドレスの前傾角度をインパクトまで保てています！',
+          '直す1点: ダウンスイングの切り替えしで右肩が前に出ない意識',
+          'おすすめドリル: 右わきにタオルを挟んでハーフスイング',
+          '次の意識: 右わき締めて振る',
+          '経過コメント: 前回68点から一気に82点へ大幅アップ！',
+          '---END---',
+          '次も頑張りましょう！'
+        ].join('\n');
+        const parsed = GN.swingPrompt.parseGeminiReply(reply, 'back');
+        assertEq(parsed.ok, true);
+        assertEq(parsed.structuredFound, true);
+        assertEq(parsed.totalScore, 82);
+        assertEq(parsed.items[0].rating, 4);
+        assertEq(parsed.items[4].rating, 5);
+        assert(parsed.goodPoint.includes('前傾角度'));
+        assert(parsed.mainFix.includes('右肩'));
+        assert(parsed.recommendedDrill.includes('タオル'));
+        assertEq(parsed.nextCue, '右わき締めて振る');
+        assert(parsed.progressComment.includes('82点'));
+      });
+
+      test('swingPrompt.parseGeminiReply derives totalScore from item ratings if omitted and handles unstructured text safely', () => {
+        const noScore = GN.swingPrompt.parseGeminiReply('項目1: 4\n項目2: 4\n項目3: 4\n項目4: 4\n項目5: 4\n直す1点: リズム一定', 'front');
+        assertEq(noScore.totalScore, 80);
+        const plain = GN.swingPrompt.parseGeminiReply('とてもいいスイングですね！頭を残しましょう。', 'front');
+        assertEq(plain.ok, true);
+        assertEq(plain.structuredFound, false);
+        assert(plain.rawText.includes('頭を残しましょう'));
+      });
+
+      test('swing.computeSkeletonMetrics computes back spine rise and front head sway accurately', () => {
+        const makePts = (shX, shY, headX) => [
+          { i: 0, x: headX, y: shY - 0.1, v: 1 },
+          { i: 11, x: shX - 0.02, y: shY, v: 1 },
+          { i: 12, x: shX + 0.02, y: shY, v: 1 },
+          { i: 23, x: 0.4, y: 0.55, v: 1 },
+          { i: 24, x: 0.44, y: 0.55, v: 1 },
+          { i: 25, x: 0.42, y: 0.72, v: 1 },
+          { i: 26, x: 0.44, y: 0.72, v: 1 },
+          { i: 27, x: 0.42, y: 0.88, v: 1 },
+          { i: 28, x: 0.44, y: 0.88, v: 1 }
+        ];
+        const backMetrics = GN.swing.computeSkeletonMetrics({
+          address: { landmarks: makePts(0.56, 0.35, 0.58) },
+          top: { landmarks: makePts(0.54, 0.34, 0.56) },
+          impact: { landmarks: makePts(0.45, 0.32, 0.47) },
+          finish: { landmarks: makePts(0.44, 0.31, 0.45) }
+        }, 'back');
+        assertEq(backMetrics.detected, true);
+        assert(backMetrics.spineRiseDeg > 15, 'Should detect early extension spine rise');
+        assert(typeof backMetrics.autoScore === 'number' && backMetrics.autoScore >= 45 && backMetrics.autoScore <= 95);
+
+        const missing = GN.swing.computeSkeletonMetrics({ address: {}, top: {} }, 'front');
+        assertEq(missing.detected, false);
+      });
+
+      test('swing.createSampleSwings & renderSkeletonOverlaySvg produce valid structures without NaN', () => {
+        const samples = GN.swing.createSampleSwings();
+        assertEq(samples.length, 2);
+        assert(samples[0].date >= samples[1].date);
+        assertEq(samples[0].metrics.detected, true);
+        const reNorm = GN.swing.normalizeSwing(JSON.parse(JSON.stringify(samples[0])));
+        assertEq(reNorm.metrics.detected, true);
+        assert(reNorm.frames.address.landmarks && reNorm.frames.address.landmarks.length >= 8);
+        const svg = GN.swing.renderSkeletonOverlaySvg(samples[0].frames.impact.landmarks, samples[0].frames.address.landmarks, 'back');
+        assert(svg.includes('<svg') && !svg.includes('NaN'));
+      });
+
+      test('chart swing trend SVGs render cleanly for 0, 1, and multiple swings without NaN', () => {
+        const empty = GN.chart.renderSwingTrendSvg([], 'all');
+        assert(empty.includes('chart-empty'));
+        const samples = GN.swing.createSampleSwings();
+        const one = GN.chart.renderSwingTrendSvg([samples[0]], 'back');
+        assert(one.includes('<svg') && !one.includes('NaN'));
+        const many = GN.chart.renderSwingTrendSvg(samples, 'all');
+        assert(many.includes('<svg') && many.includes('<polyline') && !many.includes('NaN'));
+        const metricSvg = GN.chart.renderSwingMetricTrendSvg(samples, 'back');
+        assert(metricSvg.includes('<svg') && !metricSvg.includes('NaN'));
+      });
+
+      test('insights, backup, and Excel export integrate swings cleanly while keeping v1 compatibility', () => {
+        const entries = GN.model.createSampleEntries();
+        const swings = GN.swing.createSampleSwings();
+        const rx = GN.insights.buildPracticePrescription(entries, 'auto', swings);
+        assert(rx.latestSwing && rx.latestSwing.score === 81);
+
+        const backupV2 = GN.backup.buildBackupObject({ entries, swings });
+        assertEq(backupV2.swings.length, 2);
+        const merged = GN.backup.mergeBackupData({ entries: [], swings: [] }, backupV2);
+        assertEq(merged.swingsAdded, 2);
+        assertEq(merged.swings.length, 2);
+
+        // v1 backup without swings must preserve existing swings
+        const v1Backup = { app: 'golf-nikki', version: 1, entries: [] };
+        const mergedKeep = GN.backup.mergeBackupData({ entries: [], swings }, v1Backup);
+        assertEq(mergedKeep.swings.length, 2);
+
+        // Excel keeps 4 sheets when swings omitted, adds 5th sheet when swings passed
+        const sheets5 = GN.exporter.buildExportSheets(entries, GN.clubs.createDefaultClubBag(), 'all', 'auto', swings);
+        assertEq(sheets5.length, 5);
+        assertEq(sheets5[4].name, 'スイング解析');
+        const bytes5 = GN.xlsx.buildWorkbookBytes(sheets5);
+        assertEq(bytes5[0], 0x50);
+        assertEq(bytes5[1], 0x4b);
       });
 
       const passed = results.filter((r) => r.ok).length;
