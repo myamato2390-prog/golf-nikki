@@ -24,6 +24,7 @@
       },
       clubBag: GN.clubs.normalizeClubBag(state.clubBag),
       favoritePlaces: Array.isArray(state.favoritePlaces) ? state.favoritePlaces : [],
+      placeSpots: GN.places ? GN.places.normalizeSpots(state.placeSpots) : [],
       customDrills: Array.isArray(state.customDrills) ? state.customDrills : [],
       customCues: Array.isArray(state.customCues) ? state.customCues : [],
       entries: (Array.isArray(state.entries) ? state.entries : []).map(GN.model.normalizeEntry),
@@ -104,6 +105,7 @@
       entries: GN.model.sortEntriesDesc(Array.from(currentMap.values())),
       swings: sortSwingsSafe(Array.from(swingMap.values())),
       favoritePlaces: mergedPlaces,
+      placeSpots: GN.places ? GN.places.mergeSpots(currentState.placeSpots, rawJson.placeSpots) : [],
       customDrills: mergedDrills,
       customCues: mergedCues,
       clubBag: rawJson.clubBag && !(currentState.entries && currentState.entries.length)

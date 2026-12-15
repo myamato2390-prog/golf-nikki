@@ -20,6 +20,7 @@
   <script src="../js/clubs.js"></script>
   <script src="../js/insights.js"></script>
   <script src="../js/weather.js"></script>
+  <script src="../js/places.js"></script>
   <script src="../js/chart.js"></script>
   <script src="../js/search.js"></script>
   <script src="../js/stats.js"></script>
@@ -467,6 +468,102 @@
         const bytes5 = GN.xlsx.buildWorkbookBytes(sheets5);
         assertEq(bytes5[0], 0x50);
         assertEq(bytes5[1], 0x4b);
+      });
+
+      // ===== v1.3.0 地図から場所を登録 =====
+      test('places.parseMapInput reads Google Maps long URLs (!3d!4d pin preferred over @ view)', () => {
+        const url = 'https://www.google.com/maps/place/%E3%81%BF%E3%81%A9%E3%82%8A%E4%B8%98%E3%82%B4%E3%83%AB%E3%83%95%E3%82%AF%E3%83%A9%E3%83%96/@33.60,133.40,15z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d33.612345!4d133.456789';
+        const r = GN.places.parseMapInput(url);
+        assertEq(r.lat, 33.612345);
+        assertEq(r.lon, 133.456789);
+        assertEq(r.name, 'みどり丘ゴルフクラブ');
+      });
+      test('places.parseMapInput reads @lat,lon, q=lat,lon, Apple ll= and plain coordinates', () => {
+        const a = GN.places.parseMapInput('https://www.google.com/maps/@34.0702,132.9981,17z');
+        assertEq(a.lat, 34.0702); assertEq(a.lon, 132.9981);
+        const b = GN.places.parseMapInput('https://maps.google.com/?q=33.5,133.25');
+        assertEq(b.lat, 33.5); assertEq(b.lon, 133.25);
+        const c = GN.places.parseMapInput('https://maps.apple.com/?ll=33.71,133.52&q=%E3%82%B5%E3%83%B3%E3%83%A9%E3%82%A4%E3%82%BA%E7%B7%B4%E7%BF%92%E5%A0%B4');
+        assertEq(c.lat, 33.71); assertEq(c.name, 'サンライズ練習場');
+        const d = GN.places.parseMapInput('（33.8123，133.1234）');
+        assertEq(d.lat, 33.8123); assertEq(d.lon, 133.1234);
+        assertEq(GN.places.parseMapInput('ただのメモ'), null);
+        assertEq(GN.places.parseMapInput('99.1234, 200.5678'), null);
+      });
+      test('places.parseMapInput flags short share links and keeps the name line', () => {
+        const r = GN.places.parseMapInput('みどり丘ゴルフクラブ\n〒780-0000 高知県…\nhttps://maps.app.goo.gl/AbCdEf123');
+        assertEq(r.shortLink, true);
+        assertEq(r.lat, null);
+        assertEq(r.name, 'みどり丘ゴルフクラブ');
+      });
+      test('places.classifyOsmTags / guessKindFromName split courses and ranges', () => {
+        assertEq(GN.places.classifyOsmTags({ leisure: 'golf_course', name: '〇〇カントリークラブ' }), 'course');
+        assertEq(GN.places.classifyOsmTags({ golf: 'driving_range', name: 'X' }), 'range');
+        assertEq(GN.places.classifyOsmTags({ leisure: 'sports_centre', sport: 'golf', name: 'サンライズゴルフセンター' }), 'range');
+        assertEq(GN.places.classifyOsmTags({ leisure: 'golf_course', name: '△△ゴルフ練習場' }), 'range');
+        assertEq(GN.places.guessKindFromName('高知ＣＣ'), 'course');
+        assertEq(GN.places.guessKindFromName('公園'), 'other');
+      });
+      test('places.parseOverpassResult sorts by distance, uses center, drops unnamed and duplicates', () => {
+        const json = { elements: [
+          { type: 'way', id: 1, center: { lat: 33.70, lon: 133.50 }, tags: { leisure: 'golf_course', name: '遠いカントリー' } },
+          { type: 'node', id: 2, lat: 33.601, lon: 133.401, tags: { golf: 'driving_range', name: '近い練習場' } },
+          { type: 'way', id: 3, center: { lat: 33.65, lon: 133.45 }, tags: { leisure: 'golf_course' } },
+          { type: 'way', id: 4, center: { lat: 33.80, lon: 133.60 }, tags: { leisure: 'golf_course', name: '遠いカントリー' } }
+        ] };
+        const list = GN.places.parseOverpassResult(json, 33.60, 133.40);
+        assertEq(list.length, 2);
+        assertEq(list[0].name, '近い練習場');
+        assertEq(list[0].kind, 'range');
+        assertEq(list[1].osmId, 'way/1');
+        assert(list[0].distanceKm < list[1].distanceKm);
+      });
+      test('places.parseNominatimResult builds readable address and puts golf places first', () => {
+        const json = [
+          { lat: '33.5', lon: '133.5', category: 'place', type: 'town', name: 'みどり町', display_name: 'みどり町, 高知市, 高知県, 日本' },
+          { lat: '33.6', lon: '133.4', category: 'leisure', type: 'golf_course', name: 'みどり丘ゴルフクラブ', osm_type: 'way', osm_id: 9,
+            display_name: 'みどり丘ゴルフクラブ, 1-2, 鏡, 高知市, 高知県, 780-1234, 日本' }
+        ];
+        const list = GN.places.parseNominatimResult(json);
+        assertEq(list[0].name, 'みどり丘ゴルフクラブ');
+        assertEq(list[0].kind, 'course');
+        assertEq(list[0].address, '高知県 高知市 鏡 1-2');
+        assertEq(list[1].kind, 'other');
+      });
+      test('places.upsertSpot keeps coordinates when re-saved without them; removeSpot / mapLinks work', () => {
+        let spots = GN.places.upsertSpot([], { name: 'A練習場', kind: 'range', lat: 33.1, lon: 133.2, source: 'osm' });
+        spots = GN.places.upsertSpot(spots, { name: 'A練習場', kind: 'other' });
+        assertEq(spots.length, 1);
+        assertEq(spots[0].lat, 33.1);
+        assertEq(spots[0].kind, 'range');
+        const links = GN.places.mapLinks(spots[0]);
+        assert(links.apple.includes('ll=33.1,133.2'));
+        assert(links.google.includes('query=33.1,133.2'));
+        assertEq(GN.places.removeSpot(spots, 'A練習場').length, 0);
+        assertEq(GN.places.normalizeSpot({ name: 'x', lat: 'abc', lon: 1 }).lat, null);
+      });
+      test('backup carries placeSpots and merge only fills missing coordinates', () => {
+        const cur = { entries: [], swings: [], placeSpots: [
+          { name: '家の近くの練習場', kind: 'range', lat: 33.1, lon: 133.1 },
+          { name: 'みどり丘ゴルフクラブ', kind: 'course' }
+        ] };
+        const backup = GN.backup.buildBackupObject(cur);
+        assertEq(backup.placeSpots.length, 2);
+        const incoming = { app: 'golf-nikki', version: 2, entries: [], placeSpots: [
+          { name: '家の近くの練習場', kind: 'range', lat: 35.0, lon: 135.0 },
+          { name: 'みどり丘ゴルフクラブ', kind: 'course', lat: 33.6, lon: 133.4 },
+          { name: '新しいコース', kind: 'course', lat: 34.0, lon: 134.0 }
+        ] };
+        const merged = GN.backup.mergeBackupData(cur, incoming);
+        assertEq(merged.placeSpots.length, 3);
+        assertEq(GN.places.findSpot(merged.placeSpots, '家の近くの練習場').lat, 33.1);
+        assertEq(GN.places.findSpot(merged.placeSpots, 'みどり丘ゴルフクラブ').lat, 33.6);
+        const old = GN.backup.mergeBackupData(cur, { app: 'golf-nikki', version: 1, entries: [] });
+        assertEq(old.placeSpots.length, 2);
+      });
+      test('places.buildOverpassQuery targets golf courses and driving ranges around a point', () => {
+        const q = GN.places.buildOverpassQuery(33.5, 133.5, 10000);
+        assert(q.includes('"leisure"="golf_course"') && q.includes('"golf"="driving_range"') && q.includes('around:10000,33.5,133.5'));
       });
 
       const passed = results.filter((r) => r.ok).length;

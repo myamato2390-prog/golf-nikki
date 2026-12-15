@@ -7,6 +7,7 @@
     swings: [],
     clubBag: null,
     favoritePlaces: [],
+    placeSpots: [],
     customDrills: [],
     customCues: [],
     playerName: '',
@@ -37,6 +38,7 @@
     statsYear: 'all',
     yardageQuery: '',
     lastDeleted: null,
+    spotDeleteConfirm: null,
     deleteConfirmId: null,
     preparedShareFile: null,
     preparedShareUrl: ''
@@ -446,6 +448,7 @@
             <label class="field-label">${isRound ? 'ゴルフ場名' : '練習場所（一度入れると次回からボタンに出ます）'}</label>
             ${learnedPlaces.length ? `<div class="tap-chips" style="margin-bottom:6px;">${placeChipsHtml}</div>` : ''}
             <input id="inp-place" type="text" placeholder="${isRound ? '例：みどり丘ゴルフクラブ' : '例：サンライズ練習場'}" value="${esc(entry.place)}" />
+            <div id="place-geo-line" class="place-geo-line">${placeGeoLineHtml(entry.place)}</div>
           </div>
 
           ${!isRound ? `
@@ -482,7 +485,7 @@
         <div class="panel">
           <div class="panel-title">
             <span>🌤 天気・風（風は番手選びに直結）</span>
-            <button id="btn-fetch-weather" class="btn btn-soft btn-sm" type="button">📍 現在地から取得</button>
+            <button id="btn-fetch-weather" class="btn btn-soft btn-sm" type="button">${esc(weatherButtonLabel(entry.place))}</button>
           </div>
           <div class="field-group">
             <div class="tap-chips">
@@ -893,7 +896,12 @@
     };
 
     const placeInp = $('#inp-place');
-    if (placeInp) placeInp.oninput = () => { entry.place = placeInp.value.trim(); persistEditingEntry(true); };
+    if (placeInp) placeInp.oninput = () => {
+      entry.place = placeInp.value.trim();
+      refreshPlaceGeoLine(entry);
+      persistEditingEntry(true);
+    };
+    bindPlaceGeoLine(entry);
 
     $all('[data-place]').forEach((btn) => {
       btn.onclick = () => {
@@ -936,7 +944,9 @@
         fetchWeatherBtn.disabled = true;
         fetchWeatherBtn.textContent = '取得中...';
         try {
-          const pos = await GN.weather.getCurrentPosition();
+          const spot = GN.places.findSpot(state.placeSpots, entry.place);
+          const useSpot = GN.places.hasCoords(spot);
+          const pos = useSpot ? { lat: spot.lat, lon: spot.lon } : await GN.weather.getCurrentPosition();
           const res = await GN.weather.fetchWeather(pos.lat, pos.lon, entry.date, entry.startTime);
           entry.weather = res.weather;
           entry.windDir = res.windDir;
@@ -944,11 +954,11 @@
           entry.temp = res.temp;
           renderEntryForm();
           persistEditingEntry(true);
-          showToast('現在地の天気と風を取り込みました');
+          showToast(useSpot ? `${spot.name}の天気と風を取り込みました` : '現在地の天気と風を取り込みました');
         } catch (err) {
           showToast(err && err.message ? err.message : '天気を取得できませんでした');
           fetchWeatherBtn.disabled = false;
-          fetchWeatherBtn.textContent = '📍 現在地から取得';
+          fetchWeatherBtn.textContent = weatherButtonLabel(entry.place);
         }
       };
     }
@@ -2208,6 +2218,339 @@
     $('#btn-share-summary').onclick = () => openSummaryShareModal(stats, diag);
   }
 
+  // ====== 地図から場所を登録（ゴルフ場・練習場） ======
+  function isAppleDevice() {
+    const ua = (global.navigator && global.navigator.userAgent) || '';
+    return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && global.navigator && global.navigator.maxTouchPoints > 1);
+  }
+
+  function preferredMapLink(spot) {
+    const links = GN.places.mapLinks(spot);
+    return isAppleDevice() ? links.apple : links.google;
+  }
+
+  function weatherButtonLabel(placeName) {
+    const spot = GN.places.findSpot(state.placeSpots, placeName);
+    if (GN.places.hasCoords(spot)) {
+      const short = spot.name.length > 9 ? `${spot.name.slice(0, 9)}…` : spot.name;
+      return `📍 ${short}の天気を取得`;
+    }
+    return '📍 現在地から取得';
+  }
+
+  function placeGeoLineHtml(placeName) {
+    const name = String(placeName || '').trim();
+    const spot = GN.places.findSpot(state.placeSpots, name);
+    const pickBtn = '<button id="btn-pick-place-map" class="btn btn-soft btn-sm" type="button">🗺 地図から選ぶ</button>';
+    if (GN.places.hasCoords(spot)) {
+      return `${pickBtn}
+        <span class="place-geo-ok">${GN.places.kindIcon(spot.kind)} 位置登録済み</span>
+        <a class="place-geo-link" href="${esc(preferredMapLink(spot))}" target="_blank" rel="noopener">地図で開く ↗</a>`;
+    }
+    if (name) {
+      return `${pickBtn}
+        <button id="btn-attach-place-geo" class="btn btn-ghost-link btn-sm" type="button">📍「${esc(name.length > 10 ? name.slice(0, 10) + '…' : name)}」に位置を付ける</button>`;
+    }
+    return pickBtn;
+  }
+
+  function refreshPlaceGeoLine(entry) {
+    const line = $('#place-geo-line');
+    if (line) {
+      line.innerHTML = placeGeoLineHtml(entry.place);
+      bindPlaceGeoLine(entry);
+    }
+    const wBtn = $('#btn-fetch-weather');
+    if (wBtn && !wBtn.disabled) wBtn.textContent = weatherButtonLabel(entry.place);
+  }
+
+  function bindPlaceGeoLine(entry) {
+    const applyPicked = (spot) => {
+      entry.place = spot.name;
+      renderEntryForm();
+      persistEditingEntry(true);
+    };
+    const pickBtn = $('#btn-pick-place-map');
+    if (pickBtn) {
+      pickBtn.onclick = () => openPlacePicker({
+        preferKind: entry.kind === 'round' ? 'course' : 'range',
+        onPicked: applyPicked
+      });
+    }
+    const attachBtn = $('#btn-attach-place-geo');
+    if (attachBtn) {
+      attachBtn.onclick = () => openPlacePicker({
+        keepName: entry.place,
+        presetQuery: entry.place,
+        preferKind: entry.kind === 'round' ? 'course' : 'range',
+        onPicked: applyPicked
+      });
+    }
+  }
+
+  async function registerSpot(spot) {
+    state.placeSpots = GN.places.upsertSpot(state.placeSpots, spot);
+    await GN.db.setKv('placeSpots', state.placeSpots);
+    if (spot.name && !state.favoritePlaces.includes(spot.name)) {
+      state.favoritePlaces.push(spot.name);
+      await GN.db.setKv('favoritePlaces', state.favoritePlaces);
+    }
+    return GN.places.findSpot(state.placeSpots, spot.name);
+  }
+
+  function spotListNames() {
+    const names = [];
+    for (const s of state.placeSpots) if (s.name && !names.includes(s.name)) names.push(s.name);
+    for (const n of state.favoritePlaces) if (n && !names.includes(n)) names.push(n);
+    return names;
+  }
+
+  function renderSpotListHtml() {
+    const names = spotListNames();
+    const fromRecords = GN.search.extractPlaces(state.entries, []).filter((n) => !names.includes(n));
+    const recordsHtml = fromRecords.length ? `
+      <div class="field-group" style="margin-top:10px;">
+        <label class="field-label">記録に出てくる場所（タップで地図の位置を付けて登録）</label>
+        <div class="tap-chips">
+          ${fromRecords.map((n) => `<button type="button" class="tap-chip" data-spot-attach="${esc(n)}">📍 ${esc(n)}</button>`).join('')}
+        </div>
+      </div>` : '';
+    if (!names.length) {
+      return '<div style="font-size:12px;color:var(--text-muted);">まだありません。「近くを地図で探す」か、記録を入力すると追加されます</div>' + recordsHtml;
+    }
+    return recordsHtml ? `${renderSpotRowsHtml(names)}${recordsHtml}` : renderSpotRowsHtml(names);
+  }
+
+  function renderSpotRowsHtml(names) {
+    return `<div class="spot-list">${names.map((name) => {
+      const spot = GN.places.findSpot(state.placeSpots, name);
+      const geo = GN.places.hasCoords(spot);
+      const links = geo ? GN.places.mapLinks(spot) : null;
+      const kind = spot ? spot.kind : GN.places.guessKindFromName(name);
+      return `
+        <div class="spot-row">
+          <div class="spot-main">
+            <div class="spot-name">${GN.places.kindIcon(kind)} ${esc(name)}</div>
+            <div class="spot-sub">${esc(GN.places.kindLabel(kind))} ・ ${geo ? `📍位置あり${spot.address ? ` ・ ${esc(spot.address)}` : ''}` : '<span class="spot-nogeo">位置なし</span>'}</div>
+          </div>
+          <div class="spot-actions">
+            ${geo
+              ? `<a class="btn btn-soft btn-sm" href="${esc(isAppleDevice() ? links.apple : links.google)}" target="_blank" rel="noopener">🗺 地図</a>`
+              : `<button type="button" class="btn btn-soft btn-sm" data-spot-attach="${esc(name)}">📍 位置</button>`}
+            ${state.spotDeleteConfirm === name
+              ? `<button type="button" class="btn btn-danger btn-sm" data-spot-del="${esc(name)}">消す</button>`
+              : `<button type="button" class="btn btn-soft btn-sm" data-spot-ask-del="${esc(name)}" aria-label="${esc(name)}を一覧から消す">✕</button>`}
+          </div>
+        </div>`;
+    }).join('')}</div>
+    <p style="font-size:11px;color:var(--text-muted);margin:6px 0 0;">✕ は候補の一覧から消すだけで、過去の記録は消えません。</p>`;
+  }
+
+  function bindSpotList() {
+    const nearbyBtn = $('#btn-spot-nearby');
+    if (nearbyBtn) nearbyBtn.onclick = () => openPlacePicker({ autoNearby: true, onPicked: () => renderMore() });
+    const searchBtn = $('#btn-spot-search');
+    if (searchBtn) searchBtn.onclick = () => openPlacePicker({ onPicked: () => renderMore() });
+    $all('[data-spot-attach]').forEach((btn) => {
+      btn.onclick = () => openPlacePicker({
+        keepName: btn.dataset.spotAttach,
+        presetQuery: btn.dataset.spotAttach,
+        onPicked: () => renderMore()
+      });
+    });
+    $all('[data-spot-ask-del]').forEach((btn) => {
+      btn.onclick = () => { state.spotDeleteConfirm = btn.dataset.spotAskDel; renderMore(); };
+    });
+    $all('[data-spot-del]').forEach((btn) => {
+      btn.onclick = async () => {
+        const target = btn.dataset.spotDel;
+        state.spotDeleteConfirm = null;
+        state.placeSpots = GN.places.removeSpot(state.placeSpots, target);
+        state.favoritePlaces = state.favoritePlaces.filter((p) => p !== target);
+        await GN.db.setKv('placeSpots', state.placeSpots);
+        await GN.db.setKv('favoritePlaces', state.favoritePlaces);
+        renderMore();
+        showToast(`「${target}」を候補から消しました`);
+      };
+    });
+  }
+
+  // 地図から選ぶ画面
+  // opts: { keepName, presetQuery, preferKind, autoNearby, onPicked(spot) }
+  function openPlacePicker(opts) {
+    const o = opts || {};
+    const keepName = String(o.keepName || '').trim();
+    let origin = null;
+    let results = [];
+
+    const html = `
+      <div class="place-picker">
+        ${keepName
+          ? `<div class="pp-target">「${esc(keepName)}」に位置を付けます（名前と過去の記録はそのまま）</div>`
+          : '<p class="pp-lead">地図（OpenStreetMap）に載っているゴルフ場・練習場から選ぶと、位置も一緒に登録されます。</p>'}
+        <button id="pp-nearby" class="btn btn-primary btn-block" type="button">📍 近くのゴルフ場・練習場を探す</button>
+        <div class="inline-add" style="margin-top:8px;">
+          <input id="pp-query" type="search" enterkeyhint="search" placeholder="名前で探す（例：〇〇カントリー）" value="${esc(o.presetQuery || '')}" />
+          <button id="pp-search" class="btn btn-soft btn-sm" type="button">🔎 探す</button>
+        </div>
+        <div id="pp-status" class="pp-status" role="status" aria-live="polite"></div>
+        <div id="pp-results" class="pp-results"></div>
+        <div id="pp-confirm"></div>
+        <details class="pp-more">
+          <summary>見つからないとき</summary>
+          <label class="field-label" for="pp-paste" style="margin-top:8px;">地図アプリのリンクや座標を貼る</label>
+          <textarea id="pp-paste" rows="2" placeholder="Google マップで場所を開き「共有」→「コピー」したもの、または 34.1234, 133.5678"></textarea>
+          <button id="pp-paste-btn" class="btn btn-soft btn-sm" type="button" style="margin-top:6px;">🔗 読み取る</button>
+          <label class="field-label" style="margin-top:12px;">現地にいるとき：今いる場所をそのまま登録</label>
+          <button id="pp-here" class="btn btn-soft btn-sm" type="button">📌 今いる場所で登録する</button>
+        </details>
+        <p class="pp-privacy">探すときだけ、現在地または入力した名前を地図サービス（OpenStreetMap）に送ります。登録した場所はこのスマホの中だけに保存されます。</p>
+      </div>`;
+
+    openModal(keepName ? '📍 地図で位置を付ける' : '🗺 地図から場所を登録', html, (body) => {
+      const statusEl = $('#pp-status', body);
+      const resultsEl = $('#pp-results', body);
+      const confirmEl = $('#pp-confirm', body);
+      const setStatus = (msg, isErr) => {
+        statusEl.textContent = msg || '';
+        statusEl.classList.toggle('is-error', !!isErr);
+      };
+
+      const finish = async (spot) => {
+        const toSave = Object.assign({}, spot, keepName ? { name: keepName } : {});
+        delete toSave.distanceKm;
+        const saved = await registerSpot(toSave);
+        closeModal();
+        showToast(keepName ? `「${saved.name}」に位置を付けました` : `「${saved.name}」を登録しました`);
+        if (typeof o.onPicked === 'function') o.onPicked(saved);
+      };
+
+      const renderResults = () => {
+        confirmEl.innerHTML = '';
+        if (!results.length) { resultsEl.innerHTML = ''; return; }
+        const sorted = o.preferKind
+          ? results.slice().sort((a, b) => (a.kind === o.preferKind ? 0 : 1) - (b.kind === o.preferKind ? 0 : 1) || (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999))
+          : results;
+        resultsEl.innerHTML = sorted.slice(0, 40).map((r, i) => {
+          const already = GN.places.hasCoords(GN.places.findSpot(state.placeSpots, r.name));
+          return `
+          <button type="button" class="pp-item" data-pp-idx="${results.indexOf(r)}">
+            <span class="pp-ico">${GN.places.kindIcon(r.kind)}</span>
+            <span class="pp-body">
+              <span class="pp-name">${esc(r.name)}${already ? ' <span class="pp-badge">登録済み</span>' : ''}</span>
+              <span class="pp-sub">${esc(GN.places.kindLabel(r.kind))}${r.distanceKm !== null && r.distanceKm !== undefined ? ` ・ ${r.distanceKm}km` : ''}${r.address ? ` ・ ${esc(r.address)}` : ''}</span>
+            </span>
+          </button>`;
+        }).join('');
+        $all('[data-pp-idx]', resultsEl).forEach((btn) => {
+          btn.onclick = () => finish(results[Number(btn.dataset.ppIdx)]);
+        });
+      };
+
+      // 名前と種類を決めて登録する欄（リンク貼り付け・今いる場所のとき）
+      const showConfirm = (pt, note) => {
+        resultsEl.innerHTML = '';
+        const nm = keepName || pt.name || '';
+        let kind = GN.places.guessKindFromName(nm);
+        if (kind === 'other') kind = o.preferKind || 'course';
+        confirmEl.innerHTML = `
+          <div class="pp-confirm">
+            <div class="pp-confirm-head">📍 位置を読み取りました（${pt.lat.toFixed(5)}, ${pt.lon.toFixed(5)}）${note ? `<br><span>${esc(note)}</span>` : ''}</div>
+            <a class="place-geo-link" href="${esc(preferredMapLink({ name: nm, lat: pt.lat, lon: pt.lon }))}" target="_blank" rel="noopener">地図で位置を確かめる ↗</a>
+            ${keepName ? '' : `
+              <label class="field-label" for="pp-name" style="margin-top:8px;">場所の名前</label>
+              <input id="pp-name" type="text" value="${esc(nm)}" placeholder="例：みどり丘ゴルフクラブ" />`}
+            <div class="tap-chips" style="margin:8px 0;">
+              <button type="button" class="tap-chip ${kind === 'course' ? 'state-used' : ''}" data-pp-kind="course">⛳ ゴルフ場</button>
+              <button type="button" class="tap-chip ${kind === 'range' ? 'state-used' : ''}" data-pp-kind="range">🏌️ 練習場</button>
+            </div>
+            <button id="pp-confirm-save" class="btn btn-primary btn-block" type="button">この位置で登録</button>
+          </div>`;
+        $all('[data-pp-kind]', confirmEl).forEach((b) => {
+          b.onclick = () => {
+            kind = b.dataset.ppKind;
+            $all('[data-pp-kind]', confirmEl).forEach((x) => x.classList.toggle('state-used', x === b));
+          };
+        });
+        $('#pp-confirm-save', confirmEl).onclick = () => {
+          const nameInp = $('#pp-name', confirmEl);
+          const name = keepName || (nameInp ? nameInp.value.trim() : '');
+          if (!name) { setStatus('場所の名前を入れてください', true); if (nameInp) nameInp.focus(); return; }
+          finish({ name, kind, lat: pt.lat, lon: pt.lon, source: pt.source || 'manual' });
+        };
+      };
+
+      const runNearby = async () => {
+        setStatus('現在地を確認しています…');
+        resultsEl.innerHTML = '';
+        confirmEl.innerHTML = '';
+        try {
+          origin = await GN.places.getPrecisePosition();
+          setStatus('近くのゴルフ場・練習場を探しています…（数秒かかります）');
+          results = await GN.places.searchNearby(origin.lat, origin.lon);
+          setStatus(results.length
+            ? `近く（25km以内）に ${results.length} か所見つかりました。タップで登録します`
+            : '近くに地図に載っている場所が見つかりませんでした。名前で探すか、下の「見つからないとき」を使ってください');
+          renderResults();
+        } catch (err) {
+          setStatus(err && err.message ? err.message : '探せませんでした', true);
+        }
+      };
+
+      const runSearch = async (queryOverride) => {
+        const q = (queryOverride || $('#pp-query', body).value || '').trim();
+        if (!q) { setStatus('名前を入れてください', true); return; }
+        setStatus(`「${q}」を探しています…`);
+        resultsEl.innerHTML = '';
+        confirmEl.innerHTML = '';
+        try {
+          results = await GN.places.searchByName(q, origin && origin.lat, origin && origin.lon);
+          setStatus(results.length
+            ? `${results.length} 件見つかりました。タップで登録します`
+            : `「${q}」は見つかりませんでした。短い名前（例：「みどり丘」）にするか、「近くを探す」を試してください`);
+          renderResults();
+        } catch (err) {
+          setStatus(err && err.message ? err.message : '探せませんでした', true);
+        }
+      };
+
+      $('#pp-nearby', body).onclick = runNearby;
+      $('#pp-search', body).onclick = () => runSearch();
+      $('#pp-query', body).onkeydown = (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); runSearch(); } };
+
+      $('#pp-paste-btn', body).onclick = () => {
+        const parsed = GN.places.parseMapInput($('#pp-paste', body).value);
+        if (!parsed) { setStatus('リンクや座標を読み取れませんでした', true); return; }
+        if (parsed.lat !== null) {
+          setStatus('');
+          showConfirm({ lat: parsed.lat, lon: parsed.lon, name: parsed.name, source: 'link' });
+          return;
+        }
+        if (parsed.name) {
+          $('#pp-query', body).value = parsed.name;
+          setStatus('短いリンクからは位置を読めないので、名前で探します…');
+          runSearch(parsed.name);
+        } else {
+          setStatus('短いリンクからは位置を読めません。名前で探すか、Google マップで場所を長押しして出る「34.12…, 133.45…」の数字を貼ってください', true);
+        }
+      };
+
+      $('#pp-here', body).onclick = async () => {
+        setStatus('現在地を確認しています…');
+        try {
+          const pos = await GN.places.getPrecisePosition();
+          setStatus('');
+          const acc = pos.accuracy ? `誤差 約${Math.round(pos.accuracy)}m` : '';
+          showConfirm({ lat: pos.lat, lon: pos.lon, name: o.presetQuery || '', source: 'gps' }, acc);
+        } catch (err) {
+          setStatus(err && err.message ? err.message : '現在地を取得できませんでした', true);
+        }
+      };
+
+      if (o.autoNearby) runNearby();
+    });
+  }
+
   // ====== 5. 検索・設定 ======
   function renderMore() {
     const places = GN.search.extractPlaces(state.entries, state.favoritePlaces);
@@ -2269,16 +2612,18 @@
             <input id="set-app-title" type="text" value="${esc(state.appTitle)}" />
           </div>
         </div>
-        <div class="field-group">
-          <label class="field-label">よく行く場所のお気に入り管理（タップで削除）</label>
-          <div class="tap-chips" style="margin-bottom:6px;">
-            ${state.favoritePlaces.length ? state.favoritePlaces.map((pl) => `<button type="button" class="tap-chip" data-rm-fav="${esc(pl)}">${esc(pl)} ✕</button>`).join('') : '<span style="font-size:12px;color:var(--text-muted);">記録を入力すると自動で追加されます</span>'}
-          </div>
-          <div class="inline-add">
-            <input id="set-add-place" type="text" placeholder="練習場やゴルフ場を追加" />
-            <button id="btn-add-fav-place" class="btn btn-soft btn-sm" type="button">追加</button>
-          </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-title"><span>📍 よく行くゴルフ場・練習場</span></div>
+        <p style="font-size:12px;color:var(--text-muted);margin:0 0 8px;">
+          地図から登録すると位置も入り、天気の取得（前の晩でも現地の予報）と地図アプリでの案内に使えます。
+        </p>
+        <div class="grid-2" style="margin-bottom:10px;">
+          <button id="btn-spot-nearby" class="btn btn-primary btn-sm" type="button">📍 近くを地図で探す</button>
+          <button id="btn-spot-search" class="btn btn-soft btn-sm" type="button">🔎 名前・リンクで登録</button>
         </div>
+        ${renderSpotListHtml()}
       </div>
 
       <div class="panel">
@@ -2316,7 +2661,7 @@
       </div>
 
       <div style="text-align:center;font-size:11.5px;color:var(--text-muted);padding:8px 0 16px;">
-        ゴルフ日記 v1.2.0（完全ローカル保存 / 天気: Open-Meteo / 骨格計測: MediaPipe）
+        ゴルフ日記 v1.3.0（完全ローカル保存 / 天気: Open-Meteo / 地図: OpenStreetMap / 骨格計測: MediaPipe）
       </div>
     `;
 
@@ -2356,23 +2701,7 @@
       GN.db.setKv('appTitle', state.appTitle);
       updateHeader();
     };
-    $('#btn-add-fav-place').onclick = async () => {
-      const val = ($('#set-add-place').value || '').trim();
-      if (!val) return;
-      if (!state.favoritePlaces.includes(val)) {
-        state.favoritePlaces.push(val);
-        await GN.db.setKv('favoritePlaces', state.favoritePlaces);
-      }
-      renderMore();
-    };
-    $all('[data-rm-fav]').forEach((btn) => {
-      btn.onclick = async () => {
-        const target = btn.dataset.rmFav;
-        state.favoritePlaces = state.favoritePlaces.filter((p) => p !== target);
-        await GN.db.setKv('favoritePlaces', state.favoritePlaces);
-        renderMore();
-      };
-    });
+    bindSpotList();
 
     $('#btn-backup-export').onclick = async () => {
       const obj = GN.backup.buildBackupObject(state);
@@ -2400,6 +2729,7 @@
         state.entries = merged.entries;
         state.swings = merged.swings || state.swings;
         state.favoritePlaces = merged.favoritePlaces;
+        state.placeSpots = merged.placeSpots || state.placeSpots;
         state.customDrills = merged.customDrills;
         state.customCues = merged.customCues;
         state.clubBag = merged.clubBag;
@@ -2408,6 +2738,7 @@
         await GN.db.saveManyEntries(state.entries);
         await GN.db.saveManySwings(state.swings);
         await GN.db.setKv('favoritePlaces', state.favoritePlaces);
+        await GN.db.setKv('placeSpots', state.placeSpots);
         await GN.db.setKv('customDrills', state.customDrills);
         await GN.db.setKv('customCues', state.customCues);
         await GN.clubs.saveClubBag(state.clubBag);
@@ -2698,6 +3029,7 @@
     state.appTitle = await GN.db.getKv('appTitle', 'ゴルフ日記');
     state.stageMode = await GN.db.getKv('stageMode', 'auto');
     state.favoritePlaces = await GN.db.getKv('favoritePlaces', []);
+    state.placeSpots = GN.places.normalizeSpots(await GN.db.getKv('placeSpots', []));
     state.customDrills = await GN.db.getKv('customDrills', []);
     state.customCues = await GN.db.getKv('customCues', []);
     state.clubBag = await GN.clubs.loadClubBag();
