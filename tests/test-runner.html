@@ -566,6 +566,52 @@
         assert(q.includes('"leisure"="golf_course"') && q.includes('"golf"="driving_range"') && q.includes('around:10000,33.5,133.5'));
       });
 
+      // ===== v1.4.0 ホール別の細かい数字 =====
+      function makeDetailRound(date) {
+        const holes = GN.model.createDefaultHoles().map((h) => Object.assign({}, h, { score: null, putts: null, tee: '' }));
+        const set = (i, par, score, putts, tee) => Object.assign(holes[i], { par, score, putts, tee });
+        set(0, 4, 4, 2, '◯');   // パーオン
+        set(1, 4, 5, 1, '左');  // 外して寄せワン
+        set(2, 3, 4, 3, '');    // パーオンから3パット
+        set(3, 5, 7, 2, 'OB');
+        set(4, 4, 5, 2, '右');  // ボギーオン
+        return GN.model.normalizeEntry({ kind: 'round', date, round: { useHoleDetail: true, holes } });
+      }
+      test('stats.computeHoleStats derives GIR, bogey-on, yose-one, putts and tee rates from hole detail only', () => {
+        const plain = GN.model.normalizeEntry({ kind: 'round', date: '2026-12-01', round: { scoreOut: 50, scoreIn: 49 } });
+        const hs = GN.stats.computeHoleStats([makeDetailRound('2026-12-10'), plain], 'all', 3);
+        const a = hs.all;
+        assertEq(a.roundCount, 1);
+        assertEq(a.holeCount, 5);
+        assertEq(a.girRate, 40);
+        assertEq(a.bogeyOnRate, 60);
+        assertEq(a.yoseOneRate, 33);
+        assertEq(a.onePuttRate, 20);
+        assertEq(a.threePuttRate, 20);
+        assertEq(a.girThreePutts, 1);
+        assertEq(a.girThreePuttsPer18, 3.6);
+        assertEq(a.teeHoles, 4);
+        assertEq(a.fwRate, 25);
+        assertEq(a.obRate, 25);
+        assertEq(a.parTypes[0].avg, 4);
+        assertEq(a.parTypes[2].overPar, 2);
+        assertEq(hs.recent, null);
+        assertEq(hs.worstParType.par, 4);
+      });
+      test('stats.computeHoleStats returns recent block, honours year filter and handles no detail rounds', () => {
+        const list = ['2025-10-01', '2026-11-01', '2026-11-15', '2026-12-01'].map(makeDetailRound);
+        const hs = GN.stats.computeHoleStats(list, 'all', 3);
+        assertEq(hs.all.roundCount, 4);
+        assert(hs.recent && hs.recent.roundCount === 3);
+        assertEq(GN.stats.computeHoleStats(list, '2026', 3).all.roundCount, 3);
+        const none = GN.stats.computeHoleStats(GN.model.createSampleEntries(), 'all', 3);
+        assert(none.all.girRate === null || none.all.roundCount >= 0);
+        const empty = GN.stats.computeHoleStats([], 'all', 3);
+        assertEq(empty.all.roundCount, 0);
+        assertEq(empty.all.girRate, null);
+        assertEq(empty.worstParType, null);
+      });
+
       const passed = results.filter((r) => r.ok).length;
       const failed = results.filter((r) => !r.ok).length;
 

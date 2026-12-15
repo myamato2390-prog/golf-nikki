@@ -2185,6 +2185,8 @@
         </div>
       </div>
 
+      ${renderHoleStatsPanel(state.statsYear, stage)}
+
       <div class="panel">
         <div class="panel-title"><span>★ ハマった意識・ドリル TOP5</span></div>
         ${stats.topCues.length || stats.topDrills.length ? `
@@ -2216,6 +2218,78 @@
       showToast('Excelファイルを書き出しました');
     };
     $('#btn-share-summary').onclick = () => openSummaryShareModal(stats, diag);
+  }
+
+
+  // ホール別の細かい数字（18ホールの内訳を入れたラウンドから）
+  function renderHoleStatsPanel(yearFilter, stage) {
+    const hs = GN.stats.computeHoleStats(state.entries, yearFilter, 3);
+    const a = hs.all;
+    if (!a.roundCount) {
+      return `
+      <div class="panel">
+        <div class="panel-title"><span>🧮 ホール別の細かい数字</span></div>
+        <div class="chart-empty">ラウンドの記録で「▼ 1〜18ホールの内訳を入力する」に打数とパットを入れると、パーオン率・寄せワン率・パー3/4/5 別の平均などが自動で出ます（入力はいつもの内訳だけ）。</div>
+      </div>`;
+    }
+    const r = hs.recent;
+    const girTargetRate = stage && stage.targets && stage.targets.girAvgMin ? Math.round((stage.targets.girAvgMin / 18) * 100) : null;
+    const val = (v, unit) => (v === null || v === undefined ? '--' : `${v}${unit || ''}`);
+    // 直近が全体より良いか（higherIsBetter で向きを決める）
+    const trend = (cur, base, higherIsBetter) => {
+      if (cur === null || base === null || cur === undefined || base === undefined || cur === base) return '';
+      const better = higherIsBetter ? cur > base : cur < base;
+      return better ? ' <span class="hs-up">↑</span>' : ' <span class="hs-down">↓</span>';
+    };
+    const row = (label, key, unit, higherIsBetter, note) => `
+      <tr>
+        <th>${label}${note ? `<span class="hs-note">${note}</span>` : ''}</th>
+        <td>${val(a[key], unit)}</td>
+        ${r ? `<td>${val(r[key], unit)}${trend(r[key], a[key], higherIsBetter)}</td>` : ''}
+      </tr>`;
+    const parRow = (p) => {
+      const t = a.parTypes.find((x) => x.par === p);
+      const rt = r ? r.parTypes.find((x) => x.par === p) : null;
+      const fmt = (x) => (x && x.avg !== null ? `${x.avg.toFixed(1)}<span class="hs-over">(${x.overPar >= 0 ? '+' : ''}${x.overPar.toFixed(1)})</span>` : '--');
+      return `
+      <tr>
+        <th>パー${p} の平均${t && t.count ? `<span class="hs-note">${t.count}ホール</span>` : ''}</th>
+        <td>${fmt(t)}</td>
+        ${r ? `<td>${fmt(rt)}${rt && t ? trend(rt.overPar, t.overPar, false) : ''}</td>` : ''}
+      </tr>`;
+    };
+    const worst = hs.worstParType;
+    const hint = worst && worst.overPar > 0
+      ? `いちばん打数を落としているのは <strong>パー${worst.par}</strong>（1ホール平均 +${worst.overPar.toFixed(1)}打）`
+      : '';
+
+    return `
+      <div class="panel">
+        <div class="panel-title"><span>🧮 ホール別の細かい数字</span></div>
+        <div class="hs-meta">18ホールの内訳を入れたラウンド ${a.roundCount}回・${a.holeCount}ホールから計算${r ? `（右は直近${hs.recentN}回。↑は良くなった、↓は悪くなった）` : ''}</div>
+        <table class="hs-table">
+          <thead><tr><th></th><th>全体</th>${r ? `<th>直近${hs.recentN}回</th>` : ''}</tr></thead>
+          <tbody>
+            ${row('パーオン率', 'girRate', '%', true, girTargetRate !== null ? `目安 ${girTargetRate}%（${esc(stage.shortLabel)}）` : '')}
+            ${row('ボギーオン以内', 'bogeyOnRate', '%', true, 'パーオンを含む')}
+            ${row('寄せワン率', 'yoseOneRate', '%', true, 'グリーンを外して1パット以内')}
+            ${row('1パット率', 'onePuttRate', '%', true)}
+            ${row('3パット率', 'threePuttRate', '%', false)}
+            ${row('パーオン後の3パット', 'girThreePuttsPer18', '回', false, '18ホールあたり。せっかくのパーオンを逃した数')}
+            ${row('FWキープ率（1打目◯）', 'fwRate', '%', true, 'パー4・5')}
+            <tr>
+              <th>1打目 左 / 右</th>
+              <td>${val(a.leftRate, '%')} / ${val(a.rightRate, '%')}</td>
+              ${r ? `<td>${val(r.leftRate, '%')} / ${val(r.rightRate, '%')}</td>` : ''}
+            </tr>
+            ${row('1打目 OB率', 'obRate', '%', false)}
+            ${parRow(3)}
+            ${parRow(4)}
+            ${parRow(5)}
+          </tbody>
+        </table>
+        ${hint ? `<div class="hs-hint">▶ ${hint}</div>` : ''}
+      </div>`;
   }
 
   // ====== 地図から場所を登録（ゴルフ場・練習場） ======
@@ -2661,7 +2735,7 @@
       </div>
 
       <div style="text-align:center;font-size:11.5px;color:var(--text-muted);padding:8px 0 16px;">
-        ゴルフ日記 v1.3.0（完全ローカル保存 / 天気: Open-Meteo / 地図: OpenStreetMap / 骨格計測: MediaPipe）
+        ゴルフ日記 v1.4.0（完全ローカル保存 / 天気: Open-Meteo / 地図: OpenStreetMap / 骨格計測: MediaPipe）
       </div>
     `;
 
