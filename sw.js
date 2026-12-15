@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'golf-nikki-v';
-const CACHE_NAME = 'golf-nikki-v1.4.0';
+const CACHE_NAME = 'golf-nikki-v1.4.1';
 const ASSETS = [
   './',
   './index.html',

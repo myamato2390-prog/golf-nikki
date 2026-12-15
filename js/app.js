@@ -2347,6 +2347,7 @@
     const pickBtn = $('#btn-pick-place-map');
     if (pickBtn) {
       pickBtn.onclick = () => openPlacePicker({
+        presetQuery: GN.places.hasCoords(GN.places.findSpot(state.placeSpots, entry.place)) ? '' : entry.place,
         preferKind: entry.kind === 'round' ? 'course' : 'range',
         onPicked: applyPicked
       });
@@ -2597,7 +2598,7 @@
         if (!parsed) { setStatus('リンクや座標を読み取れませんでした', true); return; }
         if (parsed.lat !== null) {
           setStatus('');
-          showConfirm({ lat: parsed.lat, lon: parsed.lon, name: parsed.name, source: 'link' });
+          showConfirm({ lat: parsed.lat, lon: parsed.lon, name: parsed.name || o.presetQuery || '', source: 'link' });
           return;
         }
         if (parsed.name) {
@@ -2735,7 +2736,7 @@
       </div>
 
       <div style="text-align:center;font-size:11.5px;color:var(--text-muted);padding:8px 0 16px;">
-        ゴルフ日記 v1.4.0（完全ローカル保存 / 天気: Open-Meteo / 地図: OpenStreetMap / 骨格計測: MediaPipe）
+        ゴルフ日記 v1.4.1（完全ローカル保存 / 天気: Open-Meteo / 地図: OpenStreetMap / 骨格計測: MediaPipe）
       </div>
     `;
 

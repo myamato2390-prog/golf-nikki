@@ -257,7 +257,9 @@
     }
     if (!coords) {
       const plain = src.replace(/[（(]/g, ' ').replace(/[）)]/g, ' ').replace(/，/g, ',').replace(/．/g, '.');
-      m = plain.match(/(-?\d{1,2}\.\d{3,})\s*[,、\s]\s*(-?\d{1,3}\.\d{3,})/);
+      // カンマ区切りなら小数1けたから、空白区切りなら小数3けた以上（住所の番地などと間違えないため）
+      m = plain.match(/(-?\d{1,2}\.\d+)\s*[,、]\s*(-?\d{1,3}\.\d+)/) ||
+        plain.match(/(-?\d{1,2}\.\d{3,})\s+(-?\d{1,3}\.\d{3,})/);
       if (m) coords = pick(m[1], m[2]);
     }
 

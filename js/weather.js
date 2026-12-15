@@ -77,6 +77,10 @@
       if (err && err.name === 'AbortError') {
         throw new Error('通信がタイムアウトしました（手入力できます）');
       }
+      if (err && err.name === 'TypeError') {
+        // fetch 自体の失敗（電波なし・つながらない）。ブラウザの英語のメッセージは見せない
+        throw new Error('天気を取得できませんでした（電波を確かめるか、手入力してください）');
+      }
       throw err;
     } finally {
       if (timer) clearTimeout(timer);

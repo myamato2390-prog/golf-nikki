@@ -487,6 +487,8 @@
         assertEq(c.lat, 33.71); assertEq(c.name, 'サンライズ練習場');
         const d = GN.places.parseMapInput('（33.8123，133.1234）');
         assertEq(d.lat, 33.8123); assertEq(d.lon, 133.1234);
+        assertEq(GN.places.parseMapInput('33.5, 133.5').lon, 133.5);
+        assertEq(GN.places.parseMapInput('33.51234 133.51234').lat, 33.51234);
         assertEq(GN.places.parseMapInput('ただのメモ'), null);
         assertEq(GN.places.parseMapInput('99.1234, 200.5678'), null);
       });
